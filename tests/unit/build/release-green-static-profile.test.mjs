@@ -126,16 +126,19 @@ test("a local base pins the fork ref and rejects ambiguity without an explicit S
     execFileSync("git", args, { cwd: fixture, encoding: "utf8", input }).trim();
   git(["init", "--quiet"]);
   const tree = git(["mktree"], "");
-  const base = git([
+  const commit = (message, parents = []) => git([
     "-c",
     "user.name=Fixture",
     "-c",
     "user.email=fixture@example.invalid",
     "commit-tree",
     tree,
+    ...parents.flatMap((parent) => ["-p", parent]),
     "-m",
-    "base",
+    message,
   ]);
+  const base = commit("base");
+  git(["update-ref", "HEAD", commit("head", [base])]);
   git(["update-ref", "refs/remotes/origin/release/v3.8.56", base]);
   const saved = process.env.GITHUB_BASE_SHA;
   t.after(() => {
@@ -153,6 +156,17 @@ test("a local base pins the fork ref and rejects ambiguity without an explicit S
   assert.equal(resolveReleaseBaseSha(fixture, "main", true), base);
   process.env.GITHUB_BASE_SHA = "HEAD";
   assert.throws(() => resolveReleaseBaseSha(fixture, "main", true), /must name a full commit SHA/);
+  const unrelated = commit("orphan");
+  git(["update-ref", "refs/remotes/origin/other", unrelated]);
+  git(["update-ref", "refs/remotes/origin/main", unrelated]);
+  git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  process.env.GITHUB_BASE_SHA = unrelated;
+  assert.throws(() => resolveReleaseBaseSha(fixture, "main", true), /GITHUB_BASE_SHA.*no merge base/);
+  delete process.env.GITHUB_BASE_SHA;
+  assert.throws(() => resolveReleaseBaseSha(fixture, "main"), /origin\/main.*no merge base/);
+  assert.equal(resolveReleaseBaseSha(fixture, "main", true), base);
+  git(["update-ref", "-d", "refs/remotes/origin/release/v3.8.56"]);
+  assert.throws(() => resolveReleaseBaseSha(fixture, "main", true), /No unambiguous local release base/);
 });
 
 test("each available workflow still validates its wiring independently", () => {

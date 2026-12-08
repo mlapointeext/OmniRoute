@@ -115,34 +115,46 @@ export function resolveReleaseBaseSha(root, ref, localOnly = false) {
       encoding: "utf8",
       timeout: 30000,
     }).trim();
-  const commit = (revision) => {
+  const lookup = (args) => {
     try {
-      return git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`]);
+      return git(args);
     } catch (error) {
       if (error.status === 1) return undefined;
       throw error;
     }
   };
+  const commit = (revision) =>
+    lookup(["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`]);
+  const hasMergeBase = (sha) => Boolean(lookup(["merge-base", sha, "HEAD"]));
+  const relatedCommit = (revision) => {
+    const sha = commit(revision);
+    return sha && hasMergeBase(sha) ? sha : undefined;
+  };
+  const noMergeBase =
+    "has no merge base with HEAD. Check whether the Git history is shallow or unrelated.";
   if (localOnly && process.env.GITHUB_BASE_SHA) {
     const sha = process.env.GITHUB_BASE_SHA;
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) || !commit(sha))
       throw new Error("GITHUB_BASE_SHA must name a full commit SHA present in this checkout");
+    if (!hasMergeBase(sha)) throw new Error(`GITHUB_BASE_SHA ${noMergeBase}`);
     return sha;
   }
   const configured = commit(`refs/remotes/origin/${ref}`);
-  if (configured) return configured;
+  if (configured && hasMergeBase(configured)) return configured;
   if (localOnly) {
-    const defaultBranch = commit("refs/remotes/origin/HEAD");
+    const defaultBranch = relatedCommit("refs/remotes/origin/HEAD");
     if (defaultBranch) return defaultBranch;
-    const branches = git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
+    const relatedBranches = git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
       .split("\n")
-      .filter((name) => name && name !== "refs/remotes/origin/HEAD");
-    if (branches.length === 1) {
-      const onlyBranch = commit(branches[0]);
-      if (onlyBranch) return onlyBranch;
-    }
-    throw new Error(`No unambiguous local release base for origin/${ref}; set GITHUB_BASE_SHA`);
+      .filter((name) => name && name !== "refs/remotes/origin/HEAD")
+      .map(relatedCommit)
+      .filter(Boolean);
+    if (relatedBranches.length === 1) return relatedBranches[0];
+    throw new Error(
+      `No unambiguous local release base for origin/${ref}. Set GITHUB_BASE_SHA to a commit related to HEAD.`
+    );
   }
+  if (configured) throw new Error(`origin/${ref} ${noMergeBase}`);
   throw new Error(`Could not resolve origin/${ref}`);
 }
 
@@ -170,7 +182,9 @@ export function loadFullCiProfile(root, resolveBaseSha = resolveReleaseBaseSha) 
   );
   for (const gate of gates) {
     if (gate.env?.GITHUB_BASE_REF) {
-      gate.env = { GITHUB_BASE_SHA: resolveBaseSha(root, gate.env.GITHUB_BASE_REF, ci === undefined) };
+      gate.env = {
+        GITHUB_BASE_SHA: resolveBaseSha(root, gate.env.GITHUB_BASE_REF, ci === undefined),
+      };
     }
   }
   return gates;
