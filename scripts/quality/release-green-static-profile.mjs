@@ -71,22 +71,25 @@ export function validateFullCiProfile(profile, scripts, ci, quality) {
   }
   // This is a coverage alarm only. The executable arguments come exclusively from
   // the reviewed manifest. A newly added direct npm gate must be modeled explicitly.
-  const workflow = parseYaml(ci);
-  for (const job of profile.sourceJobs) {
-    if (!Array.isArray(workflow?.jobs?.[job]?.steps)) throw new Error(`Missing source job: ${job}`);
-    for (const step of workflow.jobs[job].steps) {
-      for (const match of String(step.run || "").matchAll(/\bnpm run ([a-z][\w:-]*)/g)) {
-        const alias = match[1];
-        if (!aliases.has(alias) && !excluded.has(alias)) {
-          throw new Error(`Unmodeled workflow command: ${job}/${alias}`);
+  if (ci !== undefined) {
+    const workflow = parseYaml(ci);
+    for (const job of profile.sourceJobs) {
+      if (!Array.isArray(workflow?.jobs?.[job]?.steps))
+        throw new Error(`Missing source job: ${job}`);
+      for (const step of workflow.jobs[job].steps) {
+        for (const match of String(step.run || "").matchAll(/\bnpm run ([a-z][\w:-]*)/g)) {
+          const alias = match[1];
+          if (!aliases.has(alias) && !excluded.has(alias)) {
+            throw new Error(`Unmodeled workflow command: ${job}/${alias}`);
+          }
         }
       }
     }
   }
-  if (quality) {
+  if (quality !== undefined) {
     const qualityWorkflow = parseYaml(quality);
     let arrays = 0;
-    for (const job of Object.values(qualityWorkflow.jobs || {})) {
+    for (const job of Object.values(qualityWorkflow?.jobs || {})) {
       for (const step of job.steps || []) {
         for (const names of loopGateArrays(step.run)) {
           arrays++;
@@ -104,30 +107,70 @@ export function validateFullCiProfile(profile, scripts, ci, quality) {
   return profile.gates.map(({ id, job, args, env, kind }) => ({ id, job, args, env, kind }));
 }
 
-/** Resolve `origin/<ref>` to a commit SHA in the checkout at `root`. */
-function resolveOriginCommit(root, ref) {
-  return execFileSync("git", ["rev-parse", "--verify", `origin/${ref}^{commit}`], {
-    cwd: root,
-    encoding: "utf8",
-    timeout: 30000,
-  }).trim();
+/** Resolve a locally available base. The static profile never fetches refs. */
+export function resolveReleaseBaseSha(root, ref, localOnly = false) {
+  const git = (args) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 30000,
+    }).trim();
+  const commit = (revision) => {
+    try {
+      return git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`]);
+    } catch (error) {
+      if (error.status === 1) return undefined;
+      throw error;
+    }
+  };
+  if (localOnly && process.env.GITHUB_BASE_SHA) {
+    const sha = process.env.GITHUB_BASE_SHA;
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha) || !commit(sha))
+      throw new Error("GITHUB_BASE_SHA must name a full commit SHA present in this checkout");
+    return sha;
+  }
+  const configured = commit(`refs/remotes/origin/${ref}`);
+  if (configured) return configured;
+  if (localOnly) {
+    const defaultBranch = commit("refs/remotes/origin/HEAD");
+    if (defaultBranch) return defaultBranch;
+    const branches = git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
+      .split("\n")
+      .filter((name) => name && name !== "refs/remotes/origin/HEAD");
+    if (branches.length === 1) {
+      const onlyBranch = commit(branches[0]);
+      if (onlyBranch) return onlyBranch;
+    }
+    throw new Error(`No unambiguous local release base for origin/${ref}; set GITHUB_BASE_SHA`);
+  }
+  throw new Error(`Could not resolve origin/${ref}`);
 }
 
 /**
- * `resolveBaseSha(root, ref)` pins a gate's GITHUB_BASE_REF to a fixed SHA. It defaults to the
- * checkout's `origin/<ref>`; callers without that remote ref (a shallow CI checkout) inject it.
+ * Pin a gate's GITHUB_BASE_REF to a fixed SHA. Keep workflow coverage checks whenever
+ * their sources exist and use the local Git refs when those workflows have been retired.
  */
-export function loadFullCiProfile(root, resolveBaseSha = resolveOriginCommit) {
+export function loadFullCiProfile(root, resolveBaseSha = resolveReleaseBaseSha) {
   const read = (path) => readFileSync(join(root, path), "utf8");
+  const readWorkflow = (path) => {
+    try {
+      return read(path);
+    } catch (error) {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    }
+  };
+  const ci = readWorkflow(".github/workflows/ci.yml");
+  const quality = readWorkflow(".github/workflows/quality.yml");
   const gates = validateFullCiProfile(
     JSON.parse(read("config/quality/release-green-static-profile.json")),
     JSON.parse(read("package.json")).scripts,
-    read(".github/workflows/ci.yml"),
-    read(".github/workflows/quality.yml")
+    ci,
+    quality
   );
   for (const gate of gates) {
     if (gate.env?.GITHUB_BASE_REF) {
-      gate.env = { GITHUB_BASE_SHA: resolveBaseSha(root, gate.env.GITHUB_BASE_REF) };
+      gate.env = { GITHUB_BASE_SHA: resolveBaseSha(root, gate.env.GITHUB_BASE_REF, ci === undefined) };
     }
   }
   return gates;

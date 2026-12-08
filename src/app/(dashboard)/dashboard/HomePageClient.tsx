@@ -9,9 +9,7 @@ import { SectionHeader } from "@omniroute/ui-kit/page-header";
 import { WorkflowGuide } from "@omniroute/ui-kit/workflow-guide";
 import EmptyState from "@/shared/components/EmptyState";
 import Icon from "@/shared/components/Icon";
-import { Spinner } from "@/shared/components/Loading";
-import { CardSkeleton, Button, GuardedAction, Modal } from "@/shared/components";
-import ProviderIcon from "@/shared/components/ProviderIcon";
+import { CardSkeleton, Button, Modal } from "@/shared/components";
 import { AI_PROVIDERS, NOAUTH_PROVIDERS, OAUTH_PROVIDERS } from "@/shared/constants/providers";
 import {
   getProviderHealth,
@@ -92,7 +90,7 @@ function emptySubscribe() {
   return () => {};
 }
 
-export default function HomePageClient({ machineId }: HomePageClientProps) {
+export default function HomePageClient(_props: HomePageClientProps) {
   const router = useRouter();
   const t = useTranslations("home");
   const tp = useTranslations("providers");
@@ -562,79 +560,6 @@ export default function HomePageClient({ machineId }: HomePageClientProps) {
         />
       )}
     </div>
-  );
-}
-
-function ProviderOverviewCard({
-  item,
-  metrics,
-  onClick,
-}: {
-  item: ProviderSummaryItem;
-  metrics?: ProviderMetricSummary;
-  onClick: () => void;
-}) {
-  const t = useTranslations("home");
-  const tc = useTranslations("common");
-
-  const statusVariant =
-    item.errors > 0 ? "text-error" : item.connected > 0 ? "text-success" : "text-text-muted";
-
-  const authTypeConfig = {
-    "no-auth": { color: "bg-text-muted/30", label: t("noAuthLabel") },
-    free: { color: "bg-success", label: tc("free") },
-    oauth: { color: "bg-info", label: t("oauthLabel") },
-    apikey: { color: "bg-warning", label: t("apiKeyLabel") },
-  };
-  const authInfo = authTypeConfig[item.authType] || authTypeConfig.apikey;
-
-  return (
-    <Button
-      variant="outline"
-      onClick={onClick}
-      className="block h-auto min-h-0 w-full p-3 text-left"
-    >
-      <div className="flex items-center gap-2.5">
-        <div
-          className="size-8 rounded-lg flex items-center justify-center shrink-0"
-          style={{
-            backgroundColor: `color-mix(in srgb, ${item.provider.color || "var(--color-text-muted)"} 8%, transparent)`,
-          }}
-        >
-          <ProviderIcon providerId={item.provider.id} size={26} type="color" />
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <p className="text-sm font-semibold truncate">{item.provider.name}</p>
-            <span
-              className={`size-2 rounded-full ${authInfo.color} shrink-0`}
-              title={authInfo.label}
-            />
-          </div>
-          <p className={`text-xs ${statusVariant}`}>
-            {item.total === 0
-              ? tc("notConfigured")
-              : t("activeError", { active: item.connected, errors: item.errors })}
-          </p>
-          {metrics && metrics.totalRequests > 0 && (
-            <div className="flex items-center gap-2 mt-0.5">
-              <span className="text-[10px] text-text-muted">
-                <span className="text-success">{metrics.totalSuccesses}</span>/
-                {t("requestsShort", { count: metrics.totalRequests })}
-              </span>
-              <span className="text-[10px] text-text-muted">{metrics.successRate}%</span>
-              <span className="text-[10px] text-text-muted">~{metrics.avgLatencyMs}ms</span>
-            </div>
-          )}
-        </div>
-
-        <div className="text-right shrink-0">
-          <p className="text-xs font-medium text-text-main">{item.modelCount}</p>
-          <p className="text-[10px] text-text-muted">{tc("models")}</p>
-        </div>
-      </div>
-    </Button>
   );
 }
 

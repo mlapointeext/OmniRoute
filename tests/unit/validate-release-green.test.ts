@@ -20,7 +20,6 @@ const {
   fullCiKindFor,
   ESLINT_TIMEOUT_MS,
   unitShardCountFromCi,
-  shardCountFromCi,
   hostedSuiteNames,
   parseHostedSuiteResult,
   foldHostedSuiteResults,

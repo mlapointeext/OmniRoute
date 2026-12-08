@@ -34,7 +34,7 @@ process.env.JWT_SECRET = "test-jwt-secret-for-radar-genat-tests";
 process.env.INITIAL_PASSWORD = "test-bootstrap-password-for-radar-genat-tests";
 process.env.RADAR_ENABLED = "true";
 
-const core = await import("../../src/lib/db/core.ts");
+await import("../../src/lib/db/core.ts");
 const radarDb = await import("../../src/lib/db/radar.ts");
 const { getRadarCatalog } = await import("../../src/lib/radar/index.ts");
 

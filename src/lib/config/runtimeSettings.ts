@@ -499,7 +499,6 @@ export async function applyRuntimeSettings(
 ): Promise<RuntimeReloadChange[]> {
   const source = options.source || "runtime";
   const force = options.force === true;
-  const hasBootstrappedSnapshot = lastAppliedSnapshot !== null;
   const currentSnapshot = buildRuntimeSettingsSnapshot(settings);
   const previousSnapshot = getPreviousSnapshot();
   const changes: RuntimeReloadChange[] = [];

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import {
 } from "../../../scripts/quality/validate-release-green.mjs";
 import {
   loadFullCiProfile,
+  resolveReleaseBaseSha,
   validateFullCiProfile,
   staticGateOutcome,
 } from "../../../scripts/quality/release-green-static-profile.mjs";
@@ -80,21 +82,91 @@ function input() {
   return { profile, scripts, ci, quality };
 }
 
-function loadProfile() {
+function loadProfile({ withCi = true, withQuality = true, mutate } = {}) {
   const fixture = mkdtempSync(join(tmpdir(), "omniroute-static-profile-"));
   try {
     const { profile, scripts, ci, quality } = input();
+    mutate?.({ profile, scripts });
     mkdirSync(join(fixture, "config/quality"), { recursive: true });
     mkdirSync(join(fixture, ".github/workflows"), { recursive: true });
     writeFileSync(join(fixture, "config/quality/release-green-static-profile.json"), JSON.stringify(profile));
     writeFileSync(join(fixture, "package.json"), JSON.stringify({ scripts }));
-    writeFileSync(join(fixture, ".github/workflows/ci.yml"), ci);
-    writeFileSync(join(fixture, ".github/workflows/quality.yml"), quality);
+    if (withCi) writeFileSync(join(fixture, ".github/workflows/ci.yml"), ci);
+    if (withQuality) writeFileSync(join(fixture, ".github/workflows/quality.yml"), quality);
     return loadFullCiProfile(fixture, fixedBase);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
 }
+
+test("full static profile loads from the configured npm scripts without Actions files", () => {
+  assert.deepEqual(loadProfile({ withCi: false, withQuality: false }), loadProfile());
+  assert.deepEqual(loadProfile({ withCi: false }), loadProfile());
+  assert.deepEqual(loadProfile({ withQuality: false }), loadProfile());
+});
+
+test("a local-only full profile still rejects a changed package script command", () => {
+  assert.throws(
+    () =>
+      loadProfile({
+        withCi: false,
+        withQuality: false,
+        mutate: ({ profile, scripts }) => {
+          scripts[profile.gates[0].args[1]] = "node another-script.mjs";
+        },
+      }),
+    /Invalid or stale full static gate/
+  );
+});
+
+test("a local base pins the fork ref and rejects ambiguity without an explicit SHA", (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), "omniroute-release-base-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const git = (args, input) =>
+    execFileSync("git", args, { cwd: fixture, encoding: "utf8", input }).trim();
+  git(["init", "--quiet"]);
+  const tree = git(["mktree"], "");
+  const base = git([
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    tree,
+    "-m",
+    "base",
+  ]);
+  git(["update-ref", "refs/remotes/origin/release/v3.8.56", base]);
+  const saved = process.env.GITHUB_BASE_SHA;
+  t.after(() => {
+    if (saved === undefined) delete process.env.GITHUB_BASE_SHA;
+    else process.env.GITHUB_BASE_SHA = saved;
+  });
+  delete process.env.GITHUB_BASE_SHA;
+  assert.equal(resolveReleaseBaseSha(fixture, "main", true), base);
+  git(["update-ref", "refs/remotes/origin/other", base]);
+  assert.throws(
+    () => resolveReleaseBaseSha(fixture, "main", true),
+    /No unambiguous local release base/
+  );
+  process.env.GITHUB_BASE_SHA = base;
+  assert.equal(resolveReleaseBaseSha(fixture, "main", true), base);
+  process.env.GITHUB_BASE_SHA = "HEAD";
+  assert.throws(() => resolveReleaseBaseSha(fixture, "main", true), /must name a full commit SHA/);
+});
+
+test("each available workflow still validates its wiring independently", () => {
+  const { profile, scripts } = input();
+  assert.throws(
+    () => validateFullCiProfile(profile, scripts, "jobs: {}", undefined),
+    /Missing source job/
+  );
+  assert.throws(
+    () => validateFullCiProfile(profile, scripts, undefined, "jobs: {}"),
+    /Quality gate declarations changed/
+  );
+  assert.throws(() => validateFullCiProfile(profile, scripts, undefined, ""), /input is empty/);
+});
 
 test("a new CI requirement cannot silently disappear from the profile", () => {
   const f = input();

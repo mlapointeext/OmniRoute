@@ -593,11 +593,6 @@
       "count": 1
     }
   },
-  "src/app/(dashboard)/dashboard/HomePageClient.tsx": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 2
-    }
-  },
   "src/app/(dashboard)/dashboard/batch/components/wizard/InputStep.tsx": {
     "@typescript-eslint/no-unused-vars": {
       "count": 1
@@ -924,11 +919,6 @@
     }
   },
   "src/app/api/settings/thinking-budget/route.ts": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 2
-    }
-  },
-  "src/app/api/sync/initialize/route.ts": {
     "@typescript-eslint/no-unused-vars": {
       "count": 2
     }
@@ -4237,11 +4227,6 @@
     },
     "@typescript-eslint/no-unused-vars": {
       "count": 1
-    }
-  },
-  "tests/unit/security/cloud-sync-hmac.test.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 5
     }
   },
   "tests/unit/service-combo-metrics.test.ts": {

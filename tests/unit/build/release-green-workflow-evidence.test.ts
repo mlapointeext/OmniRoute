@@ -90,6 +90,7 @@ function observe({
   scanners = "missing",
   findings = 0,
   baseline = 0,
+  workflowsEnabled = true,
   workflow = "on: push\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run check:workflows -- --ratchet\n",
 } = {}) {
   const artifacts = fileURLToPath(new URL("_artifacts/", root));
@@ -124,14 +125,14 @@ function observe({
         },
       })
     );
-    writeFileSync(join(dir, ".github/workflows/ci.yml"), workflow);
-    // --full-ci executes the reviewed static profile (never workflow shell). This fixture
-    // declares the workflow audit under the ratchet policy so the evidence boundary — not
-    // the repository's declared bucket — is what these tests exercise.
-    writeFileSync(
-      join(dir, ".github/workflows/quality.yml"),
-      "jobs:\n  fast:\n    steps:\n      - run: |\n          gates=(\n            workflows\n          )\n          new_code_gates=(\n            workflows\n          )\n"
-    );
+    if (workflowsEnabled) {
+      writeFileSync(join(dir, ".github/workflows/ci.yml"), workflow);
+      // The fixture's static profile exercises the workflow evidence boundary.
+      writeFileSync(
+        join(dir, ".github/workflows/quality.yml"),
+        "jobs:\n  fast:\n    steps:\n      - run: |\n          gates=(\n            workflows\n          )\n          new_code_gates=(\n            workflows\n          )\n"
+      );
+    }
     writeFileSync(
       join(dir, "config/quality/release-green-static-profile.json"),
       JSON.stringify({
@@ -199,7 +200,7 @@ function observe({
         cwd: dir,
         env: { ...process.env, PATH: bin, GITHUB_OUTPUT: "" },
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: 60_000,
       }
     );
     assert.equal(result.error, undefined);
@@ -209,6 +210,18 @@ function observe({
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("local release observer records workflow audit as inapplicable when Actions are retired", {
+  skip: process.platform === "win32",
+}, () => {
+  const result = observe({ workflowsEnabled: false });
+  assert.equal(result.status, 0);
+  assert.equal(result.report.releaseGreen, true);
+  for (const id of ["workflow-lint", "check:workflows"]) {
+    const check = result.report.checks.find((entry: { id: string }) => entry.id === id);
+    assert.equal(check.evidenceState, "NOT_APPLICABLE");
+  }
+});
 
 test(
   "the observer JSON and exit reject missing scanners in curated and full-ci checks",

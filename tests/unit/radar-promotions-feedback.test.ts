@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { SignJWT } from "jose";
 
 import { resetDbInstance } from "../../src/lib/db/core.ts";
 import {

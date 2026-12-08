@@ -50,7 +50,11 @@ import { fileURLToPath } from "node:url";
 import { load as parseYaml } from "js-yaml";
 import { runGateProcess } from "./gate-process.mjs";
 import { eslintMeasurementCounts } from "./eslint-measurement.mjs";
-import { loadFullCiProfile, staticGateOutcome } from "./release-green-static-profile.mjs";
+import {
+  loadFullCiProfile,
+  resolveReleaseBaseSha,
+  staticGateOutcome,
+} from "./release-green-static-profile.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..", "..");
@@ -346,6 +350,15 @@ function evaluateWorkflowRun({ code, out }) {
     evidenceState: measured ? "MEASURED" : "INCOMPLETE",
     detail: measured && !policyFailure && code === 0 ? "within baseline" : firstFailureLine(out),
   };
+}
+
+function workflowAuditApplies(root) {
+  try {
+    return readdirSync(join(root, ".github", "workflows")).some((name) => /\.ya?ml$/.test(name));
+  } catch (error) {
+    // An unreadable directory still needs an audit failure, not a skipped measurement.
+    return error.code !== "ENOENT";
+  }
 }
 
 // Legacy extraction remains a discovery helper for callers/tests. Full execution
@@ -848,6 +861,12 @@ async function main() {
   const suitesWorkflowIndex = process.argv.indexOf("--suites-workflow-sha");
   const SUITES_WORKFLOW_SHA =
     suitesWorkflowIndex >= 0 ? process.argv[suitesWorkflowIndex + 1] : null;
+  const auditWorkflows = workflowAuditApplies(ROOT);
+  const noWorkflows = {
+    ok: true,
+    evidenceState: "NOT_APPLICABLE",
+    detail: "checkout contains no GitHub Actions workflow files",
+  };
 
   const results = [];
   const record = (r) => {
@@ -1002,28 +1021,42 @@ async function main() {
     });
   }
 
-  // test-masking (hard) — a PR-context gate: it only runs on the release PR (PR→main) in CI, so
-  // net-assert reductions accrue unseen on release/** and explode on the release PR. Reproduce it
-  // here against origin/main so a non-allowlisted reduction surfaces in the pre-flight, not in a
-  // ~40-min CI layer (v3.8.43 cost 3 such round-trips). Legitimate reductions get allowlisted in
-  // config/quality/test-masking-allowlist.json; tautology/skip/deletion signals are never allowlistable.
+  // Pin test masking to the comparison base. For a local-only release, use the
+  // available fork refs without trying to fetch the retired workflow's main branch.
   if (!QUICK) {
-    announce("Test-masking (weakened-assert guard vs main)");
-    // best-effort fetch so the merge-base diff is accurate; ignore fetch failure (offline pre-flight)
-    await run("git", ["fetch", "--no-tags", "origin", "main", "--depth=200"], {
-      timeout: 60 * 1000,
-    });
-    const { code, out } = await run(npmCmd, ["run", "check:test-masking"], {
-      env: withHardGateMode({ GITHUB_BASE_REF: "main" }),
-    });
-    saveGateLog("test-masking", out);
-    record({
-      id: "test-masking",
-      label: "Test-masking (weakened-assert guard)",
-      kind: "hard",
-      ok: code === 0,
-      detail: code === 0 ? "no weakening" : firstFailureLine(out),
-    });
+    const label = "Test-masking (weakened-assert guard)";
+    announce(label);
+    if (auditWorkflows) {
+      await run("git", ["fetch", "--no-tags", "origin", "main", "--depth=200"], {
+        timeout: 60 * 1000,
+      });
+    }
+    let base;
+    try {
+      base = resolveReleaseBaseSha(ROOT, "main", !auditWorkflows);
+    } catch (error) {
+      record({
+        id: "test-masking",
+        label,
+        kind: "hard",
+        ok: false,
+        evidenceState: "INCOMPLETE",
+        detail: error.message,
+      });
+    }
+    if (base) {
+      const { code, out } = await run(npmCmd, ["run", "check:test-masking"], {
+        env: withHardGateMode({ GITHUB_BASE_SHA: base }),
+      });
+      saveGateLog("test-masking", out);
+      record({
+        id: "test-masking",
+        label,
+        kind: "hard",
+        ok: code === 0,
+        detail: code === 0 ? "no weakening" : firstFailureLine(out),
+      });
+    }
   }
 
   // Remaining quality-gate / quality-extended ratchets that the PR→release
@@ -1044,12 +1077,17 @@ async function main() {
     "run",
     "check:openapi-coverage",
   ]);
-  await driftCmd("workflow-lint", "Workflow lint (zizmor ratchet)", npmCmd, [
-    "run",
-    "check:workflows",
-    "--",
-    "--ratchet",
-  ]);
+  const workflowLintLabel = "Workflow lint (zizmor ratchet)";
+  if (auditWorkflows) {
+    await driftCmd("workflow-lint", workflowLintLabel, npmCmd, [
+      "run",
+      "check:workflows",
+      "--",
+      "--ratchet",
+    ]);
+  } else {
+    record({ id: "workflow-lint", label: workflowLintLabel, kind: "drift", ...noWorkflows });
+  }
   if (CODEQL_HARD) {
     // --codeql-hard (off by default; the owner's call): pull requests are judged on the alerts
     // they introduce (check-codeql-ratchet.mjs PR scope), so the release count over the ceiling
@@ -1354,6 +1392,15 @@ async function main() {
       if (prior && g.kind === "hard") prior.kind = "hard";
       // Skip a gate the curated pass already ran with the same id (avoid double-running lint).
       if (already.has(g.id)) continue;
+      if (g.id === "check:workflows" && !auditWorkflows) {
+        record({
+          id: g.id,
+          label: `${g.job} → npm ${g.args.join(" ")}`,
+          kind: g.kind,
+          ...noWorkflows,
+        });
+        continue;
+      }
       const collectsMetrics = g.args[1] === "quality:collect";
       const checksMetrics = g.args[1] === "quality:ratchet";
       if ((collectsMetrics && !freshLintReport) || (checksMetrics && !metricsCollected)) {
