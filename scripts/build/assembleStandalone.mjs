@@ -1164,6 +1164,43 @@ const BUNDLE_NODE_MODULES_DIRS = (resolvedOutDir, relDistDir) => [
   path.join(resolvedOutDir, relDistDir, "node_modules"),
 ];
 
+const WORKSPACE_ONLY_ENTRIES = new Set([
+  "coverage",
+  "data",
+  "logs",
+  "output",
+  "playwright-report",
+  "test-results",
+  "test_output.log",
+  "tests",
+]);
+
+const NON_RUNTIME_BUILD_DIRS = new Set(["cache", "dev", "local", "packages", "standalone"]);
+
+function isRuntimeCopyPath(standaloneDir, activeBuild, source) {
+  const relativePath = path.relative(standaloneDir, source);
+  const segments = relativePath.split(path.sep);
+  if (segments.some((name) => /^\.env(?:\.|rc$|$)/i.test(name))) return false;
+
+  // Keep the configured production compiler output. Turbopack's special
+  // entry traces can include sibling builds and installers from the workspace.
+  if (source === activeBuild || activeBuild.startsWith(source + path.sep)) return true;
+  if (source.startsWith(activeBuild + path.sep)) {
+    const buildDir = path.relative(activeBuild, source).split(path.sep)[0];
+    return !NON_RUNTIME_BUILD_DIRS.has(buildDir);
+  }
+
+  const workspaceDir = segments[0];
+  // Dot-prefixed entries outside the active build are workspace metadata.
+  // This check is root-anchored: package links and public dotfiles still work.
+  if (workspaceDir.startsWith(".") || WORKSPACE_ONLY_ENTRIES.has(workspaceDir)) return false;
+  return (
+    workspaceDir !== "dist" ||
+    relativePath === "dist" ||
+    relativePath === path.join("dist", "BUILD_SHA")
+  );
+}
+
 /**
  * Assemble the Next.js standalone bundle into outDir.
  *
@@ -1214,9 +1251,11 @@ export function assembleStandalone({
   if (resolvedOutDir !== standaloneDir) {
     // Electron keeps nested package links (for example npm's .bin links).
     // Copy them verbatim so relative links stay inside the relocated tree.
+    const activeBuild = path.resolve(standaloneDir, relDistDir);
     fsSync.cpSync(standaloneDir, resolvedOutDir, {
       recursive: true,
       verbatimSymlinks: materializeSymlinks,
+      filter: (source) => isRuntimeCopyPath(standaloneDir, activeBuild, source),
     });
   }
 

@@ -134,6 +134,69 @@ test(
   }
 );
 
+test("assembly excludes traced workspace artifacts and preserves runtime package dist directories", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "assemble-packaged-tree-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const distDir = path.join(root, ".build/next");
+  const standaloneDir = path.join(distDir, "standalone");
+  const outDir = path.join(root, ".build/electron-standalone");
+  const retained = [
+    "server.js",
+    ".build/next/server/runtime.js",
+    "dist/BUILD_SHA",
+    "node_modules/dependency/dist/runtime.js",
+    "src/lib/db/migrations/001.sql",
+    "docs/reference/runtime.md",
+    "public/.well-known/runtime.json",
+  ];
+  const excluded = [
+    "dist/local/3.8.56/x64/installer.deb",
+    "dist/packages/3.8.56/arm64/SHA256SUMS",
+    ".build/privacy-next/dev/cache.json",
+    ".build/v2-smoke/dev/cache.json",
+    ".build/next/cache/build.json",
+    ".next/legacy/build.json",
+    ".next-playwright/dev/run.json",
+    ".data/workspace.json",
+    ".install-upgrade/checkout/dist/build.json",
+    ".sandbox/runner/fixture.json",
+    "test_output.log",
+    "output/scratch.json",
+    "tests/unit/fixture.ts",
+    "logs/application.log",
+  ];
+  for (const name of [...retained, ...excluded]) {
+    const file = path.join(standaloneDir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, name);
+  }
+  assembleStandalone({ distDir, outDir, projectRoot: root, copyNatives: false });
+  for (const name of retained) {
+    assert.equal(fs.readFileSync(path.join(outDir, name), "utf8"), name);
+  }
+  for (const name of excluded) {
+    assert.equal(fs.existsSync(path.join(outDir, name)), false, name);
+  }
+});
+
+test("assembly keeps a configured production build underneath a normally excluded directory", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "assemble-custom-dist-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const distDir = path.join(root, ".tmp/desktop-next");
+  const standaloneDir = path.join(distDir, "standalone");
+  const outDir = path.join(root, "release");
+  const runtime = ".tmp/desktop-next/server/runtime.js";
+  const scratch = ".tmp/local-run/scratch.js";
+  for (const name of [runtime, scratch]) {
+    const file = path.join(standaloneDir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, name);
+  }
+  assembleStandalone({ distDir, outDir, projectRoot: root, copyNatives: false });
+  assert.ok(fs.existsSync(path.join(outDir, runtime)));
+  assert.ok(!fs.existsSync(path.join(outDir, scratch)));
+});
+
 test("assembleStandalone prunes Next trace manifests but preserves runtime JSON", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "assemble-trace-prune-"));
   const distDir = path.join(tmp, ".build/next");
