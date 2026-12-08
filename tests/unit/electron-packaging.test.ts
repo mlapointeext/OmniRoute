@@ -1,13 +1,49 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import afterPack from "../../scripts/build/afterpack-copy-node-modules.mjs";
 import { pruneElectronRuntimeDocs } from "../../scripts/build/electronRuntimeDocs.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
+
+test("Linux desktop installers add Electron's GBM and ALSA libraries to the builder defaults", () => {
+  const { build } = JSON.parse(readFileSync(join(ROOT, "electron", "package.json"), "utf8"));
+  // Electron Builder 26.18 replaces defaults when depends is set. Target FPM flags append to them.
+  assert.equal(build.deb?.depends, undefined);
+  assert.equal(build.rpm?.depends, undefined);
+  assert.deepEqual(build.deb?.fpm, [
+    "--depends",
+    "libgbm1",
+    "--depends",
+    "libasound2t64 | libasound2",
+  ]);
+  assert.deepEqual(build.rpm?.fpm, ["--depends", "mesa-libgbm", "--depends", "alsa-lib"]);
+});
+
+test("Electron Builder delegates dependencies to the staged standalone runtime", async () => {
+  const { build } = JSON.parse(readFileSync(join(ROOT, "electron", "package.json"), "utf8"));
+  assert.notEqual(build.npmRebuild, false, "npmRebuild=false skips the beforeBuild hook");
+  const hook = await import(pathToFileURL(join(ROOT, "electron", build.beforeBuild)).href);
+  assert.equal(
+    await hook.beforeBuild(),
+    false,
+    "Electron Builder must skip workspace dependency collection"
+  );
+});
 
 // The SECOND entry looks like a redundant duplicate of the first — it is not, and
 // removing it ships a desktop app that cannot boot.
@@ -33,8 +69,6 @@ const ROOT = join(import.meta.dirname, "..", "..");
 // to spawn the server.
 test("electron build copies the standalone runtime AND its root node_modules into resources/app", () => {
   const electronPackage = JSON.parse(readFileSync(join(ROOT, "electron", "package.json"), "utf8"));
-  assert.equal(electronPackage.build.npmRebuild, false);
-
   const extraResources = electronPackage.build?.extraResources;
   assert.ok(Array.isArray(extraResources), "electron build.extraResources must be an array");
 
@@ -190,13 +224,59 @@ test("afterPack keeps playwright-core resolvable from the packaged Next server",
     );
     writeFileSync(join(stagingPackage, "index.cjs"), "module.exports = true;\n");
 
-    await afterPack({ packager: { projectDir }, appOutDir });
+    await afterPack({
+      packager: { projectDir, getResourcesDir: () => join(appOutDir, "resources") },
+      appOutDir,
+    });
 
     assert.equal(
       createRequire(runtimeChunk).resolve("playwright-core"),
-      join(packagedPackage, "index.cjs")
+      realpathSync(join(packagedPackage, "index.cjs"))
     );
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
+
+test("afterPack restores the runtime inside the macOS app bundle", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "omniroute-electron-mac-"));
+  const projectDir = join(tmp, "project", "electron");
+  const staged = join(tmp, "project", ".build", "electron-standalone", "node_modules");
+  const appOutDir = join(tmp, "dist");
+  const resources = join(appOutDir, "OmniRoute.app", "Contents", "Resources");
+  try {
+    mkdirSync(staged, { recursive: true });
+    writeFileSync(join(staged, "runtime.cjs"), "module.exports = true;\n");
+    await afterPack({ appOutDir, packager: { projectDir, getResourcesDir: () => resources } });
+    assert.equal(
+      readFileSync(join(resources, "app", "node_modules", "runtime.cjs"), "utf8"),
+      "module.exports = true;\n"
+    );
+    assert.equal(existsSync(join(appOutDir, "resources")), false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test(
+  "afterPack preserves relocatable runtime symlinks",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), "omniroute-electron-portable-link-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const projectDir = join(tmp, "project", "electron");
+    const staged = join(tmp, "project", ".build", "electron-standalone", "node_modules");
+    const appOutDir = join(tmp, "dist");
+    const resources = join(appOutDir, "OmniRoute.app", "Contents", "Resources");
+    const dependency = join("global-agent", "node_modules");
+    mkdirSync(join(staged, dependency, ".bin"), { recursive: true });
+    mkdirSync(join(staged, dependency, "semver", "bin"), { recursive: true });
+    writeFileSync(join(staged, dependency, "semver", "bin", "semver.js"), "portable\n");
+    symlinkSync("../semver/bin/semver.js", join(staged, dependency, ".bin", "semver"));
+
+    await afterPack({ appOutDir, packager: { projectDir, getResourcesDir: () => resources } });
+    renameSync(staged, join(tmp, "moved"));
+    const link = join(resources, "app", "node_modules", dependency, ".bin", "semver");
+    assert.equal(readFileSync(link, "utf8"), "portable\n");
+  }
+);

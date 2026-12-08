@@ -1,54 +1,69 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-// Radar screens are available on a fresh install. Feed sync has its own opt-in.
-
-// Isolate DB state so the resolution chain (DB override > env > default) reads
-// a clean store and we exercise the definition default, not a leaked override.
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-test-radar-default-"));
-process.env.DATA_DIR = tmpDir;
-
-const { FEATURE_FLAG_DEFINITIONS } =
-  await import("../../src/shared/constants/featureFlagDefinitions.ts");
-
-test("RADAR_ENABLED feature flag shows screens by default", async (t) => {
-  const def = (key: string) => FEATURE_FLAG_DEFINITIONS.find((d) => d.key === key);
-
-  await t.test("RADAR_ENABLED definition exists", () => {
-    const d = def("RADAR_ENABLED");
-    assert.ok(d, "RADAR_ENABLED definition must exist in FEATURE_FLAG_DEFINITIONS");
+test("retired Radar cannot be re-enabled by a saved opt-in, override, or environment flag", async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "omniroute-retired-radar-"));
+  process.env.DATA_DIR = data;
+  process.env.RADAR_ENABLED = "true";
+  const { getDbInstance, resetDbInstance } = await import("../../src/lib/db/core.ts");
+  t.after(async () => {
+    resetDbInstance();
+    await rm(data, { recursive: true, force: true });
   });
 
-  await t.test("RADAR_ENABLED default value is 'true'", () => {
-    const d = def("RADAR_ENABLED");
-    assert.strictEqual(d!.defaultValue, "true");
-  });
+  const { getRadarSettings, setRadarOptIn } = await import("../../src/lib/db/radar.ts");
+  const { getFeatureFlagOverride, setFeatureFlagOverride } = await import("../../src/lib/db/featureFlags.ts");
+  const { isFeatureFlagEnabled, resolveAllFeatureFlags } =
+    await import("../../src/shared/utils/featureFlags.ts");
+  setRadarOptIn(true);
+  getDbInstance()
+    .prepare("INSERT OR REPLACE INTO key_value (namespace, key, value) VALUES (?, ?, ?)")
+    .run("feature_flags", "RADAR_ENABLED", "true");
+  assert.equal(getFeatureFlagOverride("RADAR_ENABLED"), "true");
+  assert.throws(() => setFeatureFlagOverride("RADAR_ENABLED", "true"), /Unknown feature flag key/);
 
-  await t.test("RADAR_ENABLED category is 'policies'", () => {
-    const d = def("RADAR_ENABLED");
-    assert.strictEqual(d!.category, "policies", "RADAR_ENABLED must be in the 'policies' category");
-  });
+  assert.equal(isFeatureFlagEnabled("RADAR_ENABLED"), false);
+  assert.ok(!resolveAllFeatureFlags().some(({ key }) => key === "RADAR_ENABLED"));
 
-  await t.test("RADAR_ENABLED type is 'boolean'", () => {
-    const d = def("RADAR_ENABLED");
-    assert.strictEqual(d!.type, "boolean", "RADAR_ENABLED must be a boolean flag");
-  });
-
-  await t.test("effective runtime resolution is ON with no override", async () => {
-    delete process.env.RADAR_ENABLED;
-    const { clearAllFeatureFlagOverrides } = await import("@/lib/db/featureFlags");
-    clearAllFeatureFlagOverrides();
-
-    const { isFeatureFlagEnabled } = await import("@/shared/utils/featureFlags");
-    assert.strictEqual(isFeatureFlagEnabled("RADAR_ENABLED"), true);
-  });
-});
-
-test.after(async () => {
-  const { resetDbInstance } = await import("@/lib/db/core");
-  resetDbInstance();
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  const routes = [
+    ["GET", "catalog"],
+    ["GET", "intel"],
+    ["POST", "intel/sync"],
+    ["GET", "local-model-state"],
+    ["PATCH", "local-model-state"],
+    ["PUT", "local-model-state"],
+    ["DELETE", "local-model-state"],
+    ["GET", "offers"],
+    ["POST", "offers/sync"],
+    ["POST", "promotions/[id]/feedback"],
+    ["GET", "promotions"],
+    ["POST", "promotions/sync"],
+    ["GET", "referrals"],
+    ["GET", "settings"],
+    ["POST", "settings"],
+    ["POST", "star/poll"],
+    ["POST", "star/recheck"],
+    ["DELETE", "star"],
+    ["POST", "star/start"],
+    ["GET", "status"],
+    ["POST", "sync"],
+    ["POST", "sync-all"],
+  ] as const;
+  for (const [method, path] of routes) {
+    const handlers = await import(`../../src/app/api/radar/${path}/route.ts`);
+    const request = new Request(`http://localhost/api/radar/${path.replace("[id]", "fixture")}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      ...(method === "GET" ? {} : { body: "{}" }),
+    });
+    const result = await handlers[method](request, { params: Promise.resolve({ id: "fixture" }) });
+    assert.equal(result.status, 404, `${method} ${path}`);
+    assert.doesNotMatch(await result.text(), /fixture|TypeError|stack|radar\.omniroute/i);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(getRadarSettings().optIn, true, "existing settings remain stored");
 });

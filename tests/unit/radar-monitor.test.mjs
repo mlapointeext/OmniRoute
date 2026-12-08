@@ -6,7 +6,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 import { promisify } from "node:util";
-import { load } from "js-yaml";
 
 import { FREE_CATALOG_CURATED_AT } from "../../open-sse/config/freeModelCatalog.data.ts";
 import { RadarFeedSchema } from "../../src/lib/radar/feedSchema.ts";
@@ -538,113 +537,5 @@ test("--url uses /health to recognize gated catalogs and still verifies referral
       assert.equal(report.key, key);
       assert.equal(report.feeds.catalog.gated, gated ? true : undefined);
     });
-  }
-});
-
-test("schedules only hourly upstream runs and supports manual dispatch", () => {
-  const workflow = load(readSource(".github/workflows/radar-monitor.yml"));
-  assert.deepEqual(Object.keys(workflow.on).sort(), ["schedule", "workflow_dispatch"]);
-  assert.deepEqual(workflow.on.schedule, [{ cron: "37 * * * *" }]);
-  for (const job of Object.values(workflow.jobs)) {
-    assert.ok(
-      job.if.includes(
-        "github.event_name != 'schedule' || github.repository == 'cheaper-inference/OmniRoute'"
-      )
-    );
-  }
-});
-
-test("isolates the probe and report with least privilege, sparse checkouts and pinned actions", () => {
-  const source = readSource(".github/workflows/radar-monitor.yml");
-  const { jobs, permissions } = load(source);
-  const exportWorkflow = load(readSource(".github/workflows/radar-export.yml"));
-  // The export workflow is the reference for the pins. Every action it takes from another
-  // repository is pinned to a full commit SHA (a local action is versioned with this one), and
-  // the two the monitor shares with it are found by name, so a new step in that job does not
-  // change which pins are compared.
-  const exportActions = exportWorkflow.jobs["publish-export"].steps
-    .filter((step) => step.uses)
-    .map((step) => step.uses);
-  for (const action of exportActions) {
-    if (!action.startsWith("./")) assert.match(action, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/);
-  }
-  const pinned = (name) => exportActions.find((action) => action.startsWith(`${name}@`));
-  const checkoutAction = pinned("actions/checkout");
-  const setupNodeAction = pinned("actions/setup-node");
-  assert.ok(checkoutAction);
-  assert.ok(setupNodeAction);
-  assert.equal(Object.keys(jobs).length, 2);
-  assert.deepEqual(permissions, { contents: "read" });
-  assert.deepEqual(jobs.probe.permissions, { contents: "read" });
-  assert.deepEqual(jobs.report.permissions, { issues: "write", contents: "read" });
-
-  for (const [job, checkouts] of [
-    [
-      jobs.probe,
-      [
-        ["scripts/ops/radar-monitor.mjs"],
-        ["open-sse/config/freeModelCatalog.data.ts", "src/lib/radar/pinnedKeys.ts"],
-      ],
-    ],
-    [jobs.report, [["scripts/ops/radar-monitor.mjs"]]],
-  ]) {
-    const actions = job.steps.filter((step) => step.uses);
-    assert.deepEqual(
-      actions.map((step) => step.uses),
-      [...Array(checkouts.length).fill(checkoutAction), setupNodeAction]
-    );
-    for (const [index, files] of checkouts.entries()) {
-      assert.equal(actions[index].with["persist-credentials"], false);
-      assert.equal(actions[index].with["sparse-checkout-cone-mode"], false);
-      assert.deepEqual(actions[index].with["sparse-checkout"].trim().split("\n").sort(), files);
-    }
-  }
-  assert.doesNotMatch(source, /\bsecrets\s*\[/);
-  assert.deepEqual([...source.matchAll(/\bsecrets\.(\w+)/g)], []);
-  assert.equal(
-    jobs.report.steps.find((step) => step.env?.GH_TOKEN)?.env.GH_TOKEN,
-    "${{ github.token }}"
-  );
-});
-
-test("resolves the highest stable release SHA and fails on an unavailable ref", (t) => {
-  const { jobs } = load(readSource(".github/workflows/radar-monitor.yml"));
-  const resolve = jobs.probe.steps.find((step) => step.id === "release");
-  assert.ok(resolve);
-  const checkout = jobs.probe.steps.find((step) => step.with?.path === "radar-release");
-  assert.equal(checkout?.with.ref, "${{ steps.release.outputs.sha }}");
-
-  const directory = mkdtempSync("tests/unit/.radar-monitor-");
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const outputPath = `${directory}/output`;
-  const highest = "a".repeat(40);
-  const other = "b".repeat(40);
-  const refs = [
-    `${other}\trefs/heads/release/v3.9.99`,
-    `${highest}\trefs/heads/release/v3.10.2`,
-    `${other}\trefs/heads/release/v3.10.1`,
-    `${other}\trefs/heads/release/v4.0.0-rc.1`,
-    `${other}\trefs/heads/release/v5.0.0/preview`,
-  ].join("\n");
-  function runResolver(input, gitStatus) {
-    writeFileSync(outputPath, "");
-    const result = spawnSync(
-      "bash",
-      ["-c", `git() { cat; return "$RESOLVER_GIT_STATUS"; }\n${resolve.run}`],
-      {
-        encoding: "utf8",
-        env: { GITHUB_OUTPUT: outputPath, RESOLVER_GIT_STATUS: gitStatus },
-        input,
-      }
-    );
-    return { ...result, output: readFileSync(outputPath, "utf8") };
-  }
-  const resolved = runResolver(refs, "0");
-  assert.equal(resolved.status, 0, resolved.stderr);
-  assert.equal(resolved.output, `sha=${highest}\n`);
-  for (const failed of [runResolver("", "0"), runResolver(refs, "1")]) {
-    assert.equal(failed.status, 2);
-    assert.match(failed.stdout, /release-ref-unavailable/);
-    assert.equal(failed.output, "");
   }
 });

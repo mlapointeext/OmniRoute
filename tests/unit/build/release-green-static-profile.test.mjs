@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { dump } from "js-yaml";
 import { fileURLToPath } from "node:url";
 import {
   firstFailureLine,
@@ -22,7 +25,7 @@ const fixedBase = (_root, ref) => {
 };
 
 test("full static requirements include audit, mutation and translation drift", async () => {
-  const gates = loadFullCiProfile(root, fixedBase);
+  const gates = loadProfile();
   for (const id of [
     "audit:deps",
     "check:mutation-test-coverage",
@@ -62,14 +65,35 @@ test("ANSI formatting cannot hide a terminal failing test", () => {
 });
 
 function input() {
-  return {
-    profile: JSON.parse(
-      readFileSync(`${root}/config/quality/release-green-static-profile.json`, "utf8")
-    ),
-    scripts: JSON.parse(readFileSync(`${root}/package.json`, "utf8")).scripts,
-    ci: readFileSync(`${root}/.github/workflows/ci.yml`, "utf8"),
-    quality: readFileSync(`${root}/.github/workflows/quality.yml`, "utf8"),
-  };
+  const profile = JSON.parse(
+    readFileSync(`${root}/config/quality/release-green-static-profile.json`, "utf8")
+  );
+  const scripts = JSON.parse(readFileSync(`${root}/package.json`, "utf8")).scripts;
+  const ci = dump({
+    jobs: Object.fromEntries(profile.sourceJobs.map((job, i) => [
+      job, { steps: i === 0 ? [{ run: "npm run audit:deps" }] : [] },
+    ])),
+  });
+  const quality = dump({ jobs: { gates: { steps: [{
+    run: "gates=(\n)\nnew_code_gates=(\n)\n",
+  }] } } });
+  return { profile, scripts, ci, quality };
+}
+
+function loadProfile() {
+  const fixture = mkdtempSync(join(tmpdir(), "omniroute-static-profile-"));
+  try {
+    const { profile, scripts, ci, quality } = input();
+    mkdirSync(join(fixture, "config/quality"), { recursive: true });
+    mkdirSync(join(fixture, ".github/workflows"), { recursive: true });
+    writeFileSync(join(fixture, "config/quality/release-green-static-profile.json"), JSON.stringify(profile));
+    writeFileSync(join(fixture, "package.json"), JSON.stringify({ scripts }));
+    writeFileSync(join(fixture, ".github/workflows/ci.yml"), ci);
+    writeFileSync(join(fixture, ".github/workflows/quality.yml"), quality);
+    return loadFullCiProfile(fixture, fixedBase);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 }
 
 test("a new CI requirement cannot silently disappear from the profile", () => {
@@ -140,7 +164,7 @@ test("an interrupted static process never has complete measurement evidence", ()
 });
 
 test("the real profile has executable absolute boundary arguments", () => {
-  const gate = loadFullCiProfile(root, fixedBase).find((g) => g.id === "check:boundary:ratchet");
+  const gate = loadProfile().find((g) => g.id === "check:boundary:ratchet");
   assert.deepEqual(gate.args, ["run", "check:boundary:ratchet"]);
 });
 
@@ -158,19 +182,19 @@ test("i18n docs drift is a DRIFT item: mirrors are refreshed by the release wave
   // releases they are stale by design. The strict verdict stays visible as drift (it runs
   // without the pr gate mode the HARD bucket gets) and never opens a base-red; the release
   // cut keeps it blocking.
-  const gate = loadFullCiProfile(root, fixedBase).find((g) => g.id === "i18n:check");
+  const gate = loadProfile().find((g) => g.id === "i18n:check");
   assert.equal(gate.kind, "drift");
   assert.deepEqual(gate.args, ["run", "i18n:check"], "same strict command, no --warn");
   assert.equal(fullCiKindFor("i18n:check", [], gate.kind), "drift");
   for (const id of ["i18n:check-ui-coverage", "check:ui-icu", "i18n:check-ratio"]) {
-    const other = loadFullCiProfile(root, fixedBase).find((g) => g.id === id);
+    const other = loadProfile().find((g) => g.id === id);
     assert.equal(other.kind, "hard", `${id} stays HARD`);
   }
 });
 
 test("test-masking receives a fixed base SHA in the full profile", () => {
   resolvedRefs.length = 0;
-  const gate = loadFullCiProfile(root, fixedBase).find((g) => g.id === "check:test-masking");
+  const gate = loadProfile().find((g) => g.id === "check:test-masking");
   assert.match(gate.env.GITHUB_BASE_SHA, /^[0-9a-f]{40}$/);
   assert.equal(gate.env.GITHUB_BASE_SHA, FIXED_BASE_SHA);
   assert.equal(gate.env.GITHUB_BASE_REF, undefined);

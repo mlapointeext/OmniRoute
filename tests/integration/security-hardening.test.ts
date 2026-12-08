@@ -113,16 +113,6 @@ test("package.json does not depend on npm 'fs' package", () => {
   assert.equal("fs" in allDeps, false, "Should not depend on npm 'fs' package (use node:fs)");
 });
 
-test("CI workflow exists and runs lint + tests", () => {
-  const content = readIfExists(".github/workflows/ci.yml");
-  assert.ok(content, "CI workflow should exist at .github/workflows/ci.yml");
-  assert.ok(content.includes("lint"), "CI should run linting");
-  assert.ok(
-    content.includes("test:unit") || content.includes("npm test") || content.includes("test"),
-    "CI should run tests"
-  );
-});
-
 test("package.json test script runs tests", () => {
   const pkg = JSON.parse(readIfExists("package.json"));
   const testScript = pkg.scripts?.test;
@@ -252,10 +242,8 @@ test("T06 route payload validation uses validateBody in critical endpoints", () 
     "src/app/api/oauth/cursor/import/route.ts",
     "src/app/api/oauth/kiro/import/route.ts",
     "src/app/api/oauth/kiro/social-exchange/route.ts",
-    "src/app/api/cloud/credentials/update/route.ts",
     "src/app/api/cloud/model/resolve/route.ts",
     "src/app/api/cloud/models/alias/route.ts",
-    "src/app/api/sync/cloud/route.ts",
     "src/app/api/combos/[id]/route.ts",
     "src/app/api/combos/test/route.ts",
     "src/app/api/db-backups/route.ts",

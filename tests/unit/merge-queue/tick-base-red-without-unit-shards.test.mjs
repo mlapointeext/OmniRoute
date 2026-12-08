@@ -10,30 +10,15 @@
 // red batch whose CI reported `jobs`, on a base whose recorded base check failed `baseJobs`
 // (the signatures the tick extracts from the bare base's check runs, with the real extractor).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { load } from "js-yaml";
 import * as realChecks from "../../../scripts/merge-queue/checks.mjs";
-import { extractSignatures, normalizeCheckName } from "../../../scripts/merge-queue/classify.mjs";
+import { extractSignatures } from "../../../scripts/merge-queue/classify.mjs";
 import { baseCheckRef } from "../../../scripts/merge-queue/contracts.mjs";
 import { BASE, REPOSITORY, createHarness, fakeSha } from "./helpers/tick-fakes.mjs";
 
-const ROOT = new URL("../../../", import.meta.url);
-const workflow = (name) => load(readFileSync(new URL(`.github/workflows/${name}`, ROOT), "utf8"));
-const quality = workflow("quality.yml");
-const ci = workflow("ci.yml");
 const BASE0 = fakeSha("base-0");
-
-/** The check names of a job for each matrix shard, as GitHub reports them. */
-function checkNames(job) {
-  const shards = job.strategy?.matrix?.shard ?? [null];
-  return shards.map((shard) =>
-    String(job.name).replaceAll(/\$\{\{\s*matrix\.shard\s*\}\}/g, String(shard))
-  );
-}
-
-const FAST_GATES = quality.jobs["fast-gates"].name;
-const UNIT = checkNames(ci.jobs["test-unit"]);
+const FAST_GATES = "Fast Quality Gates";
+const UNIT = Array.from({ length: 16 }, (_, index) => `Unit Tests (${index + 1}/16)`);
 // The removed shards' check name (what a base check reported until C4), for the control.
 const OLD_SHARD = "Fast Quality Gates (2/4)";
 // The gates step's own failure line (an annotation with no path and no title).
@@ -122,17 +107,6 @@ async function redBatch(h, jobs) {
 const isBaseRed = (state) => state.paused?.reason === "base-red";
 const blamed = (h, state) =>
   state.paused === null && state.counters.culprits === 1 && h.gh.pulls.get(1).labels.length === 0;
-
-test("the workflows: a gate job and a unit job are different checks for the classifier", () => {
-  assert.equal(FAST_GATES, "Fast Quality Gates");
-  assert.equal(quality.jobs["base-check-unit"], undefined, "no unit shards in quality.yml");
-  assert.ok(UNIT.length > 1, "ci.yml's unit suite is sharded");
-  const unitCheck = normalizeCheckName(UNIT[0]);
-  for (const name of UNIT) assert.equal(normalizeCheckName(name), unitCheck, name);
-  assert.notEqual(unitCheck, FAST_GATES);
-  // What made the removed shards load-bearing: their name read as the gate job.
-  assert.equal(normalizeCheckName(OLD_SHARD), FAST_GATES);
-});
 
 test("a gate failure of a batch is not explained by a base whose unit suite fails", async () => {
   // The batch's Fast Quality Gates failed without a test-level key (a step outside the gates

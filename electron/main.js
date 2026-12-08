@@ -34,7 +34,8 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const { isStoreEdition } = require("./lib/storeEdition");
 const storeEdition = isStoreEdition();
-const { autoUpdater } = storeEdition ? {} : require("electron-updater");
+process.env.NEXT_TELEMETRY_DISABLED = "1";
+app.commandLine.appendSwitch("disable-background-networking");
 const { hasEncryptedCredentials } = require("./sqlite-inspection");
 const { killProcessTree } = require("./processTree");
 const { resolveServerEntry } = require("./lib/resolveServerEntry");
@@ -305,14 +306,6 @@ function getPreferredEnvFilePath(env = process.env) {
   return candidates.find((filePath) => fs.existsSync(filePath)) || null;
 }
 
-// ── Auto-Updater Configuration ──────────────────────────────
-const STORE_UPDATE_MESSAGE = "Updates are delivered by the Microsoft Store.";
-if (!storeEdition) {
-  autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = true;
-  autoUpdater.logger = console;
-}
-
 // ── Helper: Send IPC event to renderer (#5) ────────────────
 function sendToRenderer(channel, data) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -340,100 +333,6 @@ async function waitForServerExit(proc, timeoutMs = 5000) {
   ]);
 }
 
-// ── Auto-Updater Event Handlers ─────────────────────────────
-function setupAutoUpdater() {
-  if (storeEdition) return;
-  autoUpdater.on("checking-for-update", () => {
-    sendToRenderer("update-status", { status: "checking" });
-    console.log("[Electron] Checking for updates...");
-  });
-
-  autoUpdater.on("update-available", (info) => {
-    sendToRenderer("update-status", { status: "available", version: info.version });
-    console.log("[Electron] Update available:", info.version);
-  });
-
-  autoUpdater.on("update-not-available", (info) => {
-    sendToRenderer("update-status", { status: "not-available", version: info.version });
-    console.log("[Electron] No update available");
-  });
-
-  autoUpdater.on("download-progress", (progress) => {
-    sendToRenderer("update-status", {
-      status: "downloading",
-      percent: Math.round(progress.percent),
-      transferred: progress.transferred,
-      total: progress.total,
-    });
-  });
-
-  autoUpdater.on("update-downloaded", (info) => {
-    sendToRenderer("update-status", { status: "downloaded", version: info.version });
-    console.log("[Electron] Update downloaded:", info.version);
-
-    if (Notification.isSupported()) {
-      const notification = new Notification({
-        title: "OmniRoute Update Ready",
-        body: `Version ${info.version} is ready to install. Click to restart.`,
-      });
-      notification.on("click", () => {
-        autoUpdater.quitAndInstall();
-      });
-      notification.show();
-    }
-  });
-
-  autoUpdater.on("error", (error) => {
-    sendToRenderer("update-status", { status: "error", message: error.message });
-    console.error("[Electron] Update error:", error);
-  });
-}
-
-async function checkForUpdates(silent = false) {
-  if (storeEdition) {
-    console.info(`[Electron] ${STORE_UPDATE_MESSAGE}`);
-    if (!silent) {
-      sendToRenderer("update-status", { status: "error", message: STORE_UPDATE_MESSAGE });
-    }
-    return;
-  }
-  if (isDev) {
-    console.log("[Electron] Dev mode — skipping auto-update");
-    if (!silent) {
-      sendToRenderer("update-status", { status: "error", message: "Updates disabled in dev mode" });
-    }
-    return;
-  }
-  // Update-check failures (404 when the release manifest isn't published yet,
-  // offline, rate-limited) are surfaced to the user via the autoUpdater "error"
-  // event handler. The promise returned by checkForUpdates() ALSO rejects on
-  // those, so it must be caught here — the startup check (line ~928) fires it
-  // unawaited inside a setTimeout, and an uncaught rejection there becomes an
-  // "Unhandled Rejection" that the packaged-app smoke test treats as fatal.
-  try {
-    await autoUpdater.checkForUpdates();
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn("[Electron] Update check failed (non-fatal):", msg);
-  }
-}
-
-async function downloadUpdate() {
-  if (storeEdition) throw new Error(STORE_UPDATE_MESSAGE);
-  await autoUpdater.downloadUpdate();
-}
-
-function installUpdate() {
-  if (storeEdition) return;
-  if (nextServer) {
-    // #3347: tree-kill before quitAndInstall — a surviving server child (and its
-    // grandchildren) keeps omniroute.exe locked and the updater fails with "file in use".
-    killProcessTree(nextServer, { signal: "SIGTERM" });
-    nextServer = null;
-  }
-  autoUpdater.quitAndInstall();
-}
-
 // ── Content Security Policy (#15) ──────────────────────────
 function setupContentSecurityPolicy() {
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
@@ -456,11 +355,11 @@ function setupContentSecurityPolicy() {
       "form-action 'self'",
       // Single connect-src: a duplicate directive is ignored by the browser (first wins),
       // which previously dropped the 127.0.0.1 origins. Keep both loopback forms here.
-      `connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* wss://localhost:* wss://127.0.0.1:* https://*.omniroute.online https://*.omniroute.dev`,
+      `connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* wss://localhost:* wss://127.0.0.1:*`,
       scriptSrc,
       "script-src-attr 'none'",
-      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-      "font-src 'self' https://fonts.gstatic.com data:",
+      "style-src 'self' 'unsafe-inline'",
+      "font-src 'self' data:",
       "img-src 'self' data: blob: https:",
       "media-src 'self' data: blob:",
       "worker-src 'self' blob:",
@@ -661,11 +560,6 @@ function createTray() {
           click: () => setCloseBehavior(CLOSE_BEHAVIOR_UNLOAD),
         },
       ],
-    },
-    { type: "separator" },
-    {
-      label: "Check for Updates",
-      click: () => checkForUpdates(false),
     },
     { type: "separator" },
     {
@@ -945,6 +839,7 @@ function startNextServer() {
     ...serverEnv,
     // Always explicit, so an env file the server loads by itself cannot flip the edition.
     OMNIROUTE_STORE_EDITION: storeEdition ? "1" : "0",
+    NEXT_TELEMETRY_DISABLED: "1",
     DATA_DIR: dataDir,
     PORT: String(port),
     ...(portDiscoveryEngaged ? { OMNIROUTE_PORT: String(port) } : {}),
@@ -1305,34 +1200,6 @@ function setupIpcHandlers() {
 
   ipcMain.on("window-close", () => mainWindow?.close());
 
-  // Auto-update IPC handlers
-  ipcMain.handle("check-for-updates", async () => {
-    try {
-      await checkForUpdates(false);
-      return { success: true };
-    } catch (error) {
-      console.error("[Electron] Check for updates failed:", error);
-      sendToRenderer("update-status", { status: "error", message: error.message });
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle("download-update", async () => {
-    try {
-      await downloadUpdate();
-      return { success: true };
-    } catch (error) {
-      console.error("[Electron] Download update failed:", error);
-      sendToRenderer("update-status", { status: "error", message: error.message });
-      return { success: false, error: error.message };
-    }
-  });
-
-  ipcMain.handle("install-update", () => {
-    installUpdate();
-    // No return value — app will quit and restart
-  });
-
   ipcMain.handle("get-app-version", () => app.getVersion());
 
   // Autostart management handlers
@@ -1448,7 +1315,6 @@ app.whenReady().then(async () => {
   }
 
   setupIpcHandlers();
-  setupAutoUpdater();
   startHealthWatchdog();
 
   // If readiness timed out (e.g. very long first-launch migrations), don't leave the
@@ -1459,13 +1325,6 @@ app.whenReady().then(async () => {
         mainWindow.loadURL(getServerUrl());
       }
     });
-  }
-
-  // Check for updates after a short delay (don't block startup)
-  if (!isDev && !storeEdition) {
-    setTimeout(() => {
-      checkForUpdates(true);
-    }, 3000);
   }
 
   // macOS: recreate window when dock icon clicked

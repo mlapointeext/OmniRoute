@@ -525,14 +525,6 @@ const COSTS_ITEMS: readonly SidebarItemDefinition[] = [
     subtitleKey: "freeProviderRankingsSubtitle",
     icon: "leaderboard",
   },
-  {
-    id: "radar",
-    href: "/dashboard/radar",
-    i18nKey: "radar",
-    subtitleKey: "radarSubtitle",
-    icon: "radar",
-    featureFlagKey: "RADAR_ENABLED",
-  },
 ];
 
 const AUDIT_GROUP: SidebarItemGroup = {

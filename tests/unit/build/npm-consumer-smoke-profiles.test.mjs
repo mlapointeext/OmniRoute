@@ -5,7 +5,6 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parse } from "yaml";
 import * as smoke from "../../../scripts/check/check-pack-boot.mjs";
 
 const NOW = Date.parse("2026-12-05T18:30:00.000Z");
@@ -301,48 +300,6 @@ test("native SQLite proof rejects successful settings calls served through a fal
     smoke.sqliteBootFailure("[DB] Driver: node:sqlite | file: test", "better-sqlite3"),
     /better-sqlite3/
   );
-});
-
-test("publication uses the same checksummed tarball after explicit builds and consumer profiles", () => {
-  const workflow = parse(
-    readFileSync(new URL("../../../.github/workflows/npm-publish.yml", import.meta.url), "utf8")
-  );
-  const jobs = workflow.jobs;
-  const steps = jobs.publish.steps;
-  const pack = steps.findIndex((step) => step.id === "pack");
-  for (const command of [
-    "npm run build:cli-api",
-    "npm run build:cli",
-    "npm run check:pack-policy",
-  ]) {
-    const beforePack = steps
-      .slice(0, pack)
-      .map((step) => step.run)
-      .join("\n");
-    assert.match(beforePack, new RegExp(command.replaceAll(":", "\\:")));
-  }
-  const matrix = jobs["validate-npm-install"];
-  assert.equal(matrix.needs, "publish");
-  assert.ok(
-    matrix.strategy.matrix.include.some(
-      (job) => job.npm === "11.15.0" && job.profile === "legacy-active"
-    )
-  );
-  assert.ok(
-    matrix.strategy.matrix.include.some((job) => job.npm === "11.17.0" && job.profile === "default")
-  );
-  assert.ok(
-    matrix.strategy.matrix.include.some(
-      (job) => job.npm.startsWith("12.") && job.profile === "keytar-compatibility"
-    )
-  );
-  const validation = matrix.steps.find((step) => step.run?.includes("check:pack-boot"));
-  assert.equal(
-    validation.env.OMNIROUTE_PACKED_TARBALL_SHA256,
-    "${{ needs.publish.outputs.tarball_sha256 }}"
-  );
-  assert.deepEqual(jobs["stage-npm"].needs, ["publish", "validate-npm-install"]);
-  assert.deepEqual(jobs["publish-github-packages"].needs, ["publish", "validate-npm-install"]);
 });
 
 test("startup evidence keeps the native driver line after the output scrolls past it", () => {

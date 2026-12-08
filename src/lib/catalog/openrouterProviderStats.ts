@@ -249,28 +249,13 @@ export async function getOpenRouterProviderStats(): Promise<{
   cachedAt: string | null;
   fromCache: boolean;
 }> {
-  const ttl = getTTL();
   const cache = readCache();
-  const now = Date.now();
-
-  if (cache && cache.fetchedAt) {
-    const age = now - new Date(cache.fetchedAt).getTime();
-    if (age < ttl) {
-      return { data: cache.data, stale: false, cachedAt: cache.fetchedAt, fromCache: true };
-    }
-  }
-
-  try {
-    const data = await fetchFromAPI();
-    writeCache(data);
-    return { data, stale: false, cachedAt: null, fromCache: false };
-  } catch (err) {
-    console.warn("[OpenRouterProviderStats] Fetch failed, using stale cache:", err);
-    if (cache) {
-      return { data: cache.data, stale: true, cachedAt: cache.fetchedAt, fromCache: true };
-    }
-    return { data: [], stale: true, cachedAt: null, fromCache: false };
-  }
+  return {
+    data: cache?.data ?? [],
+    stale: !cache || Date.now() - Date.parse(cache.fetchedAt) >= getTTL(),
+    cachedAt: cache?.fetchedAt ?? null,
+    fromCache: cache !== null,
+  };
 }
 
 /** Force-refresh, ignoring TTL. Used by admin endpoints and manual refresh actions. */

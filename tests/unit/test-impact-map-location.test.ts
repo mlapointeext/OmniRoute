@@ -40,7 +40,6 @@ test("the generated impact map path is gitignored", () => {
 
 test("no writer or reader of the map still points at config/quality/", () => {
   for (const file of [
-    ".github/workflows/quality.yml",
     "scripts/quality/build-test-impact-map.mjs",
     "scripts/quality/select-impacted-tests.mjs",
     "scripts/check/check-forgotten-sibling-tests.mjs",
@@ -49,8 +48,6 @@ test("no writer or reader of the map still points at config/quality/", () => {
     const text = readFileSync(path.join(ROOT, file), "utf8");
     assert.ok(!text.includes(LEGACY_PATH), `${file} still references ${LEGACY_PATH}`);
   }
-  const workflow = readFileSync(path.join(ROOT, ".github/workflows/quality.yml"), "utf8");
-  assert.ok(workflow.includes(`[ -f ${TEST_IMPACT_MAP_RELATIVE_PATH} ]`));
   const scoped = readFileSync(path.join(ROOT, "scripts/quality/test-scoped.sh"), "utf8");
   assert.ok(scoped.includes(`MAP_FILE="$REPO_ROOT/${TEST_IMPACT_MAP_RELATIVE_PATH}"`));
 });

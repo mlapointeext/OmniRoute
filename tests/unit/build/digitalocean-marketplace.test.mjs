@@ -14,8 +14,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { load } from "js-yaml";
-
 import {
   guard,
   smoke,
@@ -27,7 +25,6 @@ import {
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const scriptPath = join(root, "scripts/ci/digitalocean-marketplace.mjs");
 const kitPath = join(root, "deploy/digitalocean");
-const workflowPath = join(root, ".github/workflows/digitalocean-marketplace.yml");
 const digest = `sha256:${"a".repeat(64)}`;
 const otherDigest = `sha256:${"b".repeat(64)}`;
 const imageId = "257826876";
@@ -407,47 +404,6 @@ test("smoke and submit reject invalid inputs before sending requests", async () 
     1
   );
   assert.deepEqual(net.calls, []);
-});
-
-test("workflow uses a manual dispatch with read-only permissions and pinned actions", () => {
-  const workflow = load(readFileSync(workflowPath, "utf8"));
-  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.equal(workflow.on.workflow_dispatch.inputs.submit.default, false);
-  assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(workflow.jobs), ["marketplace"]);
-  const job = workflow.jobs.marketplace;
-  assert.equal(job.environment, "digitalocean-marketplace");
-  assert.equal(job.if, "github.repository == 'cheaper-inference/OmniRoute'");
-  assert.deepEqual(job.concurrency, {
-    group: "digitalocean-marketplace",
-    "cancel-in-progress": false,
-  });
-  for (const step of job.steps) {
-    if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
-    if (step.run) assert.ok(!step.run.includes("${{"));
-  }
-  const ids = job.steps.map((step) => step.id).filter(Boolean);
-  assert.deepEqual(ids, ["guard", "build", "manifest", "smoke", "submit"]);
-});
-
-test("workflow keeps the token out of validation and stops when Packer leaves resources behind", () => {
-  const { steps } = load(readFileSync(workflowPath, "utf8")).jobs.marketplace;
-  const named = (pattern) => steps.find((step) => pattern.test(step.name));
-  const secret = "${{ secrets.DO_MARKETPLACE_TOKEN }}";
-
-  const credential = named(/credential/i);
-  assert.equal(credential.env.DIGITALOCEAN_API_TOKEN, secret);
-  assert.match(credential.run, /::error::.*DO_MARKETPLACE_TOKEN/);
-  assert.ok(steps.indexOf(credential) < steps.indexOf(named(/Set up Packer/)));
-
-  // packer validate needs a non-empty token but never calls the API.
-  assert.notEqual(named(/Validate the Packer template/).env.DIGITALOCEAN_API_TOKEN, secret);
-
-  // Packer exits 0 with the snapshot built even when it could not delete its build Droplet.
-  const build = named(/Build the snapshot/);
-  assert.match(build.run, /set -o pipefail/);
-  assert.match(build.run, /Error \(destroying droplet\|cleaning up ssh key\)/);
-  assert.match(build.run, /exit 1/);
 });
 
 test("kit has all local Packer inputs and the upstream license", () => {

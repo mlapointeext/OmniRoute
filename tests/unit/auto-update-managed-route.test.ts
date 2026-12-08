@@ -1,10 +1,6 @@
 /**
- * Dashboard side of the managed update (`MANAGED_UPDATE_ROLLBACK_ENABLED`, default off).
- *
- * `POST /api/system/version` hands the update to the detached coordinator and answers 202
- * with an operation id; `GET /api/system/version?operationId=<uuid>` reports the durable
- * outcome after the server restarts, behind management auth. With the flag off the route
- * keeps its previous contract untouched.
+ * Legacy update records stay readable by the local recovery helper. The dashboard
+ * version endpoint reports the installed build and uses manual updates.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -103,7 +99,7 @@ test.after(() => {
 });
 
 // -----------------------------------------------------------------------------------------
-// GET ?operationId=
+// Retired dashboard route and legacy local recovery helper
 // -----------------------------------------------------------------------------------------
 
 test("the recovery verdict is not served to an anonymous caller", async () => {
@@ -114,11 +110,9 @@ test("the recovery verdict is not served to an anonymous caller", async () => {
   assert.equal(anonymousStatusResponse.status, 401);
 });
 
-test("after the server restarts, an authenticated admin reads the rolled-back verdict by id", async () => {
+test("the local recovery helper can read an existing rollback verdict", async () => {
   seedState();
-  const reconnectedAdminResponse = await route.GET(
-    asNext(await makeManagementSessionRequest(`${URL_BASE}?operationId=${OPERATION_ID}`))
-  );
+  const reconnectedAdminResponse = http.managedUpdateStateResponse(OPERATION_ID);
   assert.equal(reconnectedAdminResponse.status, 200);
   assert.match(reconnectedAdminResponse.headers.get("cache-control") ?? "", /no-store/);
   const body = await reconnectedAdminResponse.json();
@@ -138,9 +132,7 @@ test("a manual-recovery verdict carries the preserved snapshot and the steps, an
     internalNote: "must not leak",
     environment: { SECRET: "must not leak" },
   });
-  const res = await route.GET(
-    asNext(await makeManagementSessionRequest(`${URL_BASE}?operationId=${OPERATION_ID}`))
-  );
+  const res = http.managedUpdateStateResponse(OPERATION_ID);
   const body = await res.json();
   assert.equal(body.status, "manual-recovery");
   assert.equal(body.snapshotPath, "/data/managed-update/x/data-snapshot");
@@ -149,17 +141,9 @@ test("a manual-recovery verdict carries the preserved snapshot and the steps, an
 });
 
 test("an unknown id is a 404 and a malformed id is a 400, both with sanitized bodies", async () => {
-  const missing = await route.GET(
-    asNext(
-      await makeManagementSessionRequest(
-        `${URL_BASE}?operationId=11111111-2222-4333-8444-555555555555`
-      )
-    )
-  );
+  const missing = http.managedUpdateStateResponse("11111111-2222-4333-8444-555555555555");
   assert.equal(missing.status, 404);
-  const bad = await route.GET(
-    asNext(await makeManagementSessionRequest(`${URL_BASE}?operationId=../../etc/passwd`))
-  );
+  const bad = http.managedUpdateStateResponse("../../etc/passwd");
   assert.equal(bad.status, 400);
   const text = await bad.text();
   assert.equal(/stack|\.ts:|node_modules/.test(text), false);
@@ -169,14 +153,11 @@ test("a corrupted state file is a 404-class answer, never a stack trace", async 
   const dir = path.join(TEST_DATA_DIR, "managed-update", OPERATION_ID);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "state.json"), "{not json");
-  const res = await route.GET(
-    asNext(await makeManagementSessionRequest(`${URL_BASE}?operationId=${OPERATION_ID}`))
-  );
+  const res = http.managedUpdateStateResponse(OPERATION_ID);
   assert.equal(res.status, 404);
 });
 
-test("with the flag off the operationId parameter changes nothing: the usual version payload", async () => {
-  process.env.MANAGED_UPDATE_ROLLBACK_ENABLED = "false";
+test("an old operation ID is ignored even when the retired update flag is set", async () => {
   seedState();
   const res = await route.GET(
     asNext(await makeManagementSessionRequest(`${URL_BASE}?operationId=${OPERATION_ID}`))

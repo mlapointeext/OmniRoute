@@ -1,5 +1,5 @@
 {
-  "name": "omniroute-desktop",
+  "name": "omniroute-fork-desktop",
   "version": "3.8.56",
   "description": "OmniRoute Desktop Application",
   "main": "main.js",
@@ -9,7 +9,7 @@
     "url": "https://github.com/diegosouzapw"
   },
   "license": "MIT",
-  "homepage": "https://omniroute.online",
+  "homepage": "https://github.com/mlapointeext/OmniRoute",
   "engines": {
     "node": ">=22.22.2 <23 || >=24.0.0 <27"
   },
@@ -24,10 +24,8 @@
     "build:mac-x64": "npm run prepare:bundle && electron-builder --mac --x64",
     "build:mac-arm64": "npm run prepare:bundle && electron-builder --mac --arm64",
     "build:linux": "npm run prepare:bundle && electron-builder --linux",
-    "pack": "npm run prepare:bundle && electron-builder --dir"
-  },
-  "dependencies": {
-    "electron-updater": "^6.8.11"
+    "pack": "npm run prepare:bundle && electron-builder --dir",
+    "build:local": "npm run prepare:bundle && electron-builder --publish never"
   },
   "devDependencies": {
     "electron": "^45.2.2",
@@ -45,11 +43,11 @@
     "tar": "7.5.21"
   },
   "build": {
-    "appId": "online.omniroute.desktop",
+    "appId": "com.github.mlapointeext.OmniRoute",
     "productName": "OmniRoute",
     "copyright": "Copyright © 2026 OmniRoute",
     "buildDependenciesFromSource": false,
-    "npmRebuild": false,
+    "beforeBuild": "../scripts/build/afterpack-copy-node-modules.mjs",
     "afterPack": "../scripts/build/afterpack-copy-node-modules.mjs",
     "directories": {
       "output": "dist-electron",
@@ -57,7 +55,7 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "cheaper-inference",
+      "owner": "mlapointeext",
       "repo": "OmniRoute"
     },
     "files": [
@@ -78,8 +76,7 @@
       "lib/windowClosePolicy.js",
       "lib/storeEdition.js",
       "assets/remoteServerPrompt.html",
-      "package.json",
-      "node_modules/**/*"
+      "package.json"
     ],
     "extraResources": [
       {
@@ -139,6 +136,8 @@
       "category": "public.app-category.productivity"
     },
     "linux": {
+      "executableName": "omniroute-fork-desktop",
+      "maintainer": "OmniRoute fork maintainers <mlapointeext@users.noreply.github.com>",
       "target": [
         {
           "target": "AppImage",
@@ -157,6 +156,22 @@
       ],
       "icon": "assets/icons",
       "category": "Utility"
+    },
+    "deb": {
+      "fpm": [
+        "--depends",
+        "libgbm1",
+        "--depends",
+        "libasound2t64 | libasound2"
+      ]
+    },
+    "rpm": {
+      "fpm": [
+        "--depends",
+        "mesa-libgbm",
+        "--depends",
+        "alsa-lib"
+      ]
     },
     "nsis": {
       "artifactName": "${productName}.Setup.${version}.${ext}",

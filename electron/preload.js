@@ -96,9 +96,6 @@ const VALID_CHANNELS = {
     "open-external",
     "get-data-dir",
     "restart-server",
-    "check-for-updates",
-    "download-update",
-    "install-update",
     "get-app-version",
     "get-autostart-status",
     "enable-autostart",
@@ -112,7 +109,7 @@ const VALID_CHANNELS = {
     "remote-server-prompt:submit",
     "remote-server-prompt:cancel",
   ],
-  receive: ["server-status", "port-changed", "update-status"],
+  receive: ["server-status", "port-changed"],
 };
 
 // ── Fix #16: Generic IPC wrappers ──────────────────────────
@@ -147,11 +144,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
   restartServer: () => safeInvoke("restart-server"),
   getAppVersion: () => safeInvoke("get-app-version"),
 
-  // ── Auto-Update ──────────────────────────────────────────
-  checkForUpdates: () => safeInvoke("check-for-updates"),
-  downloadUpdate: () => safeInvoke("download-update"),
-  installUpdate: () => safeInvoke("install-update"),
-
   // ── Autostart ────────────────────────────────────────────
   getAutostartStatus: () => safeInvoke("get-autostart-status"),
   enableAutostart: () => safeInvoke("enable-autostart"),
@@ -169,7 +161,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // the actual URL is configured via the tray menu, not the renderer.
   onServerStatus: (callback) => safeOn("server-status", callback),
   onPortChanged: (callback) => safeOn("port-changed", callback),
-  onUpdateStatus: (callback) => safeOn("update-status", callback),
 
   // ── Static Properties ────────────────────────────────────
   isElectron: true,

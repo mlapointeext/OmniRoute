@@ -1,12 +1,4 @@
-/**
- * #18603 — the Cursor login poll route must hand the machine id to syncToCloud().
- *
- * The route used to call syncToCloud() bare, so the cloud sync went out to
- * `${CLOUD_URL}/sync/undefined` and failed silently (the helper swallows errors).
- * mock.module() is not usable under this tsx/ESM runner, so the test drives the real
- * route with a stubbed global fetch and inspects the URL of the cloud sync request.
- */
-
+// Cursor login remains local after the explicitly requested OAuth exchange.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -17,18 +9,18 @@ const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omni-cursor-poll-sy
 process.env.DATA_DIR = TEST_DATA_DIR;
 process.env.API_KEY_SECRET = "cursor-poll-sync-api-key-secret";
 process.env.JWT_SECRET = "cursor-poll-sync-jwt-secret";
-// cloudSync.ts reads CLOUD_URL once at import time, so set it before the imports below.
 process.env.CLOUD_URL = "https://cloud.example.test";
 
 const core = await import("../../src/lib/db/core.ts");
 const { updateSettings } = await import("../../src/lib/db/settings.ts");
 const apiKeysDb = await import("../../src/lib/db/apiKeys.ts");
-const { getConsistentMachineId } = await import("../../src/shared/utils/machineId.ts");
+const { getProviderConnections } = await import("../../src/lib/db/providers.ts");
 const cursorLogin = await import("../../src/lib/oauth/services/cursorLogin.ts");
 const cursorPollRoute = await import("../../src/app/api/oauth/cursor/login/poll/route.ts");
 
 const originalFetch = globalThis.fetch;
 let syncUrls: string[] = [];
+let loginPolls = 0;
 
 await updateSettings({
   requireLogin: true,
@@ -39,10 +31,12 @@ const manageKey = await apiKeysDb.createApiKey("manage", "machine1234567890", ["
 
 test.beforeEach(() => {
   syncUrls = [];
+  loginPolls = 0;
   cursorLogin.clearCursorLoginSessions();
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith("https://api2.cursor.sh/auth/poll")) {
+      loginPolls++;
       return Response.json({ accessToken: "cursor-access-token", refreshToken: "cursor-refresh" });
     }
     if (url.startsWith("https://cloud.example.test/sync/")) {
@@ -62,7 +56,7 @@ test.after(() => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-test("a successful Cursor login syncs to the cloud under the real machine id", async () => {
+test("a successful Cursor login persists locally with legacy cloud sync enabled", async () => {
   const { sessionId } = cursorLogin.createCursorLoginSession({
     verifier: "verifier",
     challenge: "challenge",
@@ -79,7 +73,10 @@ test("a successful Cursor login syncs to the cloud under the real machine id", a
   );
   assert.equal(response.status, 200);
 
-  const machineId = await getConsistentMachineId();
-  assert.ok(machineId && machineId !== "undefined");
-  assert.deepEqual(syncUrls, [`https://cloud.example.test/sync/${machineId}`]);
+  const body = await response.json();
+  assert.equal(body.status, "ok");
+  const connections = await getProviderConnections({ provider: "cursor" });
+  assert.ok(connections.some((connection) => connection.id === body.connection.id));
+  assert.equal(loginPolls, 1);
+  assert.deepEqual(syncUrls, []);
 });

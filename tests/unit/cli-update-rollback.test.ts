@@ -392,12 +392,6 @@ type SpawnOptionsLike = {
   stdio: unknown[];
   env: Record<string, string>;
 };
-type FakeCommand = {
-  command: () => FakeCommand;
-  description: () => FakeCommand;
-  option: (flags: string, description?: string, defaultValue?: unknown) => FakeCommand;
-  action: (fn?: unknown) => FakeCommand;
-};
 
 function tmp(prefix: string) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -895,23 +889,6 @@ function captureConsole() {
   };
 }
 
-test("update.mjs registers --rollback-on-failure, default off", () => {
-  const options: Array<{ flags: string; defaultValue?: unknown }> = [];
-  const fakeCommand: FakeCommand = {
-    command: () => fakeCommand,
-    description: () => fakeCommand,
-    option: (flags: string, _d?: string, def?: unknown) => {
-      options.push({ flags, defaultValue: def });
-      return fakeCommand;
-    },
-    action: () => fakeCommand,
-  };
-  update.registerUpdate({ command: () => fakeCommand });
-  const flag = options.find((o) => o.flags.startsWith("--rollback-on-failure"));
-  assert.ok(flag, "--rollback-on-failure must be registered");
-  assert.equal(flag.defaultValue, undefined);
-});
-
 test("runManagedUpdateFromCli: unsupported environment keeps today's flow; refused stops; recovery reports honestly", async () => {
   const base = {
     current: "3.8.54",
@@ -966,21 +943,24 @@ test("runManagedUpdateFromCli: unsupported environment keeps today's flow; refus
   }
 });
 
-test("without the option, runUpdateCommand never touches the managed path", async () => {
-  const fakeBin = tmp("omni-tx-fakebin-");
+test("runUpdateCommand gives local-artifact instructions without invoking npm", async () => {
+  const fakeBin = tmp("omni-tx-retired-update-");
+  const calls = path.join(fakeBin, "calls");
   fs.writeFileSync(
     path.join(fakeBin, "npm"),
-    `#!/bin/sh\nif [ "$1" = "view" ]; then echo "0.0.1"; exit 0; fi\nexit 0\n`,
+    `#!/bin/sh
+: > "${calls}"
+exit 1
+`,
     { mode: 0o755 }
   );
   const origPath = process.env.PATH;
   process.env.PATH = fakeBin + path.delimiter + (origPath ?? "");
   const out = captureConsole();
   try {
-    // 0.0.1 is older than the running package: "already up to date", no apply, no managed path.
-    const code = await update.runUpdateCommand({ yes: true, backup: false });
-    assert.equal(code, 0);
-    assert.doesNotMatch(out.lines.join("\n"), /rollback|managed/i);
+    assert.equal(await update.runUpdateCommand(), 1);
+    assert.match(out.lines.join("\n"), /install.*local artifact/i);
+    assert.equal(fs.existsSync(calls), false);
   } finally {
     out.restore();
     if (origPath === undefined) delete process.env.PATH;
@@ -988,85 +968,6 @@ test("without the option, runUpdateCommand never touches the managed path", asyn
     fs.rmSync(fakeBin, { recursive: true, force: true });
   }
 });
-
-// ---------------------------------------------------------------------------------------
-// runUpdateCommand / runManagedUpdateFromCli branches
-// ---------------------------------------------------------------------------------------
-
-// A fake `npm` first on PATH: `view` reports a newer release, `root -g` fails (so the real
-// pre-flight of this checkout is "not a global install"), and `install` fails without
-// changing anything, so the standard flow can run to its end with no side effect.
-function withFakeNpm<T>(fn: (calls: string) => Promise<T>) {
-  return async () => {
-    const fakeBin = tmp("omni-tx-cmd-npm-");
-    const calls = path.join(fakeBin, "calls");
-    fs.writeFileSync(
-      path.join(fakeBin, "npm"),
-      `#!/bin/sh\necho "$@" >> "${calls}"\nif [ "$1" = "view" ]; then echo "99.0.0"; exit 0; fi\nexit 1\n`,
-      { mode: 0o755 }
-    );
-    const origPath = process.env.PATH;
-    process.env.PATH = fakeBin + path.delimiter + (origPath ?? "");
-    try {
-      return await fn(calls);
-    } finally {
-      if (origPath === undefined) delete process.env.PATH;
-      else process.env.PATH = origPath;
-      fs.rmSync(fakeBin, { recursive: true, force: true });
-    }
-  };
-}
-
-test(
-  "--rollback-on-failure with --dry-run only announces the snapshot and changes nothing",
-  withFakeNpm(async (calls) => {
-    const out = captureConsole();
-    try {
-      const code = await update.runUpdateCommand({ rollbackOnFailure: true, dryRun: true });
-      assert.equal(code, 0);
-      assert.match(out.lines.join("\n"), /--rollback-on-failure: would snapshot/);
-      assert.doesNotMatch(fs.readFileSync(calls, "utf8"), /install/);
-    } finally {
-      out.restore();
-    }
-  })
-);
-
-test(
-  "--rollback-on-failure on an unsupported host warns and continues with the standard update",
-  withFakeNpm(async (calls) => {
-    const out = captureConsole();
-    try {
-      const code = await update.runUpdateCommand({
-        rollbackOnFailure: true,
-        yes: true,
-        backup: false,
-      });
-      const text = out.lines.join("\n");
-      assert.match(text, /--rollback-on-failure is not available here/);
-      assert.match(text, /Continuing with the standard update, without automatic rollback/);
-      // The standard flow ran: it asked npm to install and reported its failure.
-      assert.match(fs.readFileSync(calls, "utf8"), /install -g omniroute@latest/);
-      assert.match(text, /Update failed/);
-      assert.equal(code, 1);
-    } finally {
-      out.restore();
-    }
-  })
-);
-
-test(
-  "without --rollback-on-failure the standard flow never asks the managed pre-flight",
-  withFakeNpm(async () => {
-    const out = captureConsole();
-    try {
-      await update.runUpdateCommand({ yes: true, backup: false });
-      assert.doesNotMatch(out.lines.join("\n"), /rollback-on-failure|automatic recovery/);
-    } finally {
-      out.restore();
-    }
-  })
-);
 
 test("runManagedUpdateFromCli refuses a version that is not an exact release number", async () => {
   const out = captureConsole();
@@ -1204,39 +1105,3 @@ test("runManagedUpdateFromCli explains each refusal and each unsupported reason 
     out.restore();
   }
 });
-
-test(
-  "the registered update action forwards --rollback-on-failure and exits only on a non-zero code",
-  withFakeNpm(async () => {
-    type Action = (opts: Record<string, unknown>, cmd: unknown) => Promise<void>;
-    let action: Action | undefined;
-    const fakeCommand: FakeCommand = {
-      command: () => fakeCommand,
-      description: () => fakeCommand,
-      option: () => fakeCommand,
-      action: (fn?: unknown) => {
-        action = fn as Action;
-        return fakeCommand;
-      },
-    };
-    update.registerUpdate({ command: () => fakeCommand });
-    assert.ok(action);
-    const exits: number[] = [];
-    const realExit = process.exit;
-    process.exit = ((code?: number) => {
-      exits.push(code ?? 0);
-    }) as typeof process.exit;
-    const out = captureConsole();
-    try {
-      const cmd = { optsWithGlobals: () => ({ output: "text" }) };
-      await action({ rollbackOnFailure: true, dryRun: true }, cmd);
-      assert.deepEqual(exits, [], "a dry run succeeds without exiting");
-      assert.match(out.lines.join("\n"), /--rollback-on-failure: would snapshot/);
-      await action({ check: true }, cmd);
-      assert.deepEqual(exits, [1], "an outdated install exits 1 for scripts");
-    } finally {
-      process.exit = realExit;
-      out.restore();
-    }
-  })
-);

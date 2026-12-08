@@ -1,6 +1,12 @@
 import { cpSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+// The desktop shell uses Electron and built-ins. Its embedded server receives
+// the target-specific dependencies from the standalone bundle below.
+export function beforeBuild() {
+  return false;
+}
+
 // electron-builder >=26 injects an "!**/node_modules/**" ignore into every
 // extraResources/extraFiles pattern list (app-builder-lib/out/fileMatcher.js),
 // and that ignore cannot be overridden by any later positive filter pattern —
@@ -19,7 +25,11 @@ export default async function afterPack(context) {
     "electron-standalone",
     "node_modules"
   );
-  const destNodeModules = join(context.appOutDir, "resources", "app", "node_modules");
+  const destNodeModules = join(
+    context.packager.getResourcesDir(context.appOutDir),
+    "app",
+    "node_modules"
+  );
 
   if (!existsSync(stagingNodeModules)) {
     console.warn(`[afterpack] no staged node_modules at ${stagingNodeModules} — skipping restore`);
@@ -27,7 +37,7 @@ export default async function afterPack(context) {
   }
 
   rmSync(destNodeModules, { recursive: true, force: true });
-  cpSync(stagingNodeModules, destNodeModules, { recursive: true });
+  cpSync(stagingNodeModules, destNodeModules, { recursive: true, verbatimSymlinks: true });
   console.log(
     `[afterpack] restored ${readdirSync(destNodeModules).length} runtime module(s) into resources/app/node_modules`
   );

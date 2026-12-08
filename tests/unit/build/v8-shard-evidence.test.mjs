@@ -1,25 +1,22 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import test from "node:test";
 import v8Coverage from "@bcoe/v8-coverage";
-import { load } from "js-yaml";
 
 const root = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
 const helperPath = join(root, "scripts/ci/prepare-v8-coverage.mjs");
 const helpers = () => import(pathToFileURL(helperPath).href);
-const workflow = load(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
-const total = workflow.jobs["test-unit"].strategy.matrix.shard.length;
+const total = 16;
 // The fold-mechanics fixtures below were derived for eight producers (counts 1..8 sum to 36);
-// they keep eight whatever the matrix size, while the real-workflow tests use the matrix.
+// they keep eight whatever the matrix size, while the remaining fixtures use sixteen.
 const EIGHT = { count: 8, shards: 8 };
-const SUM = (total * (total + 1)) / 2;
 const posix = { skip: process.platform === "win32" };
 const runId = "987654321";
 const runAttempt = "2";
@@ -92,155 +89,6 @@ async function matrixArtifacts(
     sourceRoot,
   };
 }
-
-async function exerciseWorkflow(t, count) {
-  const dir = await workspace(t);
-  const bin = join(dir, "bin");
-  const download = workflow.jobs["test-coverage"].steps.find(
-    (step) => step.name === "Download all shard coverage"
-  );
-  const merge = workflow.jobs["test-coverage"].steps.find(
-    (step) => step.name === "Merge + report + gate"
-  );
-  const pack = workflow.jobs["test-unit"].steps.find((step) =>
-    step.run?.includes("prepare-v8-coverage.mjs pack")
-  );
-  await mkdir(bin);
-  await mkdir(join(dir, "scripts/ci"), { recursive: true });
-  if (existsSync(helperPath)) await cp(helperPath, join(dir, "scripts/ci/prepare-v8-coverage.mjs"));
-  const selectionHelper = join(root, "scripts/ci/select-v8-coverage.mjs");
-  if (existsSync(selectionHelper))
-    await cp(selectionHelper, join(dir, "scripts/ci/select-v8-coverage.mjs"));
-  for (const name of ["v8-source-map-layouts.mjs", "v8-transform-evidence.mjs"]) {
-    await cp(join(root, "scripts/ci", name), join(dir, "scripts/ci", name));
-  }
-  const repository = "cheaper-inference/OmniRoute";
-  const runHeadSha = "a".repeat(40);
-  await mkdir(join(dir, "coverage"));
-  await writeFile(
-    join(dir, "coverage/coverage-selection.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      policy: "v8-shard-partial-provenance-v1",
-      repository,
-      candidateSha,
-      runHeadSha,
-      runId,
-      consumerAttempt: runAttempt,
-      total,
-      producers: Array.from({ length: total }, (_, offset) => ({
-        index: offset + 1,
-        producerAttempt: runAttempt,
-        jobId: String(101 + offset),
-        artifactId: String(201 + offset),
-        artifactName: `coverage-partial-${runAttempt}-${offset + 1}`,
-        artifactDigest: `sha256:${(offset + 1).toString(16).padStart(2, "0").repeat(32)}`,
-        jobStartedAt: "2026-11-18T12:00:00.000Z",
-        artifactCreatedAt: "2026-11-18T12:01:00.000Z",
-        jobCompletedAt: "2026-11-18T12:02:00.000Z",
-        attemptStartedAt: "2026-11-18T12:00:00.000Z",
-        nextAttemptStartedAt: null,
-      })),
-    })
-  );
-  await writeFile(
-    join(bin, "npx"),
-    `#!${process.execPath}\n` +
-      'const fs=require("node:fs"), path=require("node:path");\n' +
-      'const args=process.argv.slice(2); if(args[0]!=="c8"||args[1]!=="report") process.exit(91);\n' +
-      'const input=args[args.indexOf("--temp-directory")+1];\n' +
-      'const samples=fs.readdirSync(input).filter(n=>n.endsWith(".json")).map(n=>JSON.parse(fs.readFileSync(path.join(input,n)))).filter(v=>Array.isArray(v.result));\n' +
-      "fs.writeFileSync(process.env.QG_CAPTURE,JSON.stringify(samples));\n" +
-      "const metric={total:samples.length,covered:samples.length,skipped:0,pct:100};\n" +
-      'fs.mkdirSync("coverage",{recursive:true});fs.writeFileSync("coverage/coverage-summary.json",JSON.stringify({total:{lines:metric,statements:metric,functions:metric,branches:metric}}));\n',
-    { mode: 0o755 }
-  );
-  const target = join(dir, download.with.path);
-  await mkdir(target, { recursive: true });
-  for (let index = 1; index <= count; index++) {
-    const raw = join(dir, `raw-${index}`);
-    await mkdir(raw);
-    await writeFile(join(raw, rawName), JSON.stringify(rawCoverage(index)));
-    let artifact = raw;
-    if (pack) {
-      // The shard seals its raw coverage, then merges it into the partial it uploads.
-      const { mergeCoverageShard, packCoverageShard } = await helpers();
-      const packed = join(dir, `packed-${index}`);
-      await packCoverageShard({
-        inputDirectory: raw,
-        outputDirectory: packed,
-        shard: `${index}/${total}`,
-        candidateSha,
-        runId,
-        runAttempt,
-        sourceRoot: root,
-      });
-      artifact = join(dir, `partial-${index}`);
-      await mergeCoverageShard({
-        artifactDirectory: packed,
-        outputDirectory: artifact,
-        shard: `${index}/${total}`,
-        candidateSha,
-        runId,
-        runAttempt,
-        sourceRoot: root,
-      });
-    }
-    const output =
-      download.with["merge-multiple"] === true
-        ? target
-        : join(target, `coverage-partial-${runAttempt}-${index}`);
-    await cp(artifact, output, { recursive: true });
-  }
-  // The helper reads the same candidate sources even though the downloaded
-  // artifacts sit elsewhere. Do not replace the real workflow's shell logic.
-  const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", merge.run], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 30_000,
-    env: {
-      ...process.env,
-      PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
-      NODE_PATH: join(root, "node_modules"),
-      GITHUB_SHA: candidateSha,
-      GITHUB_RUN_ID: runId,
-      GITHUB_RUN_ATTEMPT: runAttempt,
-      GITHUB_WORKSPACE: root,
-      GITHUB_REPOSITORY: repository,
-      RUN_HEAD_SHA: runHeadSha,
-      EVENT_NAME: "pull_request",
-      QG_CAPTURE: join(dir, "observed.json"),
-    },
-  });
-  assert.equal(result.error, undefined);
-  return {
-    ...result,
-    observed: existsSync(join(dir, "observed.json"))
-      ? JSON.parse(await readFile(join(dir, "observed.json"), "utf8"))
-      : null,
-  };
-}
-
-test(
-  "the real 16-shard workflow merges contributions with colliding filenames before c8",
-  posix,
-  async (t) => {
-    assert.deepEqual(
-      workflow.jobs["test-unit"].strategy.matrix.shard,
-      Array.from({ length: 16 }, (_, i) => i + 1)
-    );
-    const result = await exerciseWorkflow(t, total);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.equal(result.observed.length, 1);
-    assert.equal(result.observed[0].result[0].functions[0].ranges[0].count, SUM);
-  }
-);
-
-test("the real workflow cannot report with one shard missing", posix, async (t) => {
-  const result = await exerciseWorkflow(t, total - 1);
-  assert.notEqual(result.status, 0);
-  assert.equal(result.observed, null, "admission must fail before c8 is invoked");
-});
 
 test("shard transport preserves producer bytes and accounts for the single c8 input", async (t) => {
   const { prepareCoverageShards } = await helpers();

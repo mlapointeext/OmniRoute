@@ -1,3 +1,10 @@
+import { getSettings } from "@/lib/db/settings";
+import { isProviderBlockedByIdOrAlias } from "@/shared/utils/noAuthProviders";
+import { OpencodeTransportError } from "@omniroute/open-sse/services/opencodeV2Transport.ts";
+import {
+  discoverOpencodeServerModels,
+  OpencodeServerUnavailableError,
+} from "@omniroute/open-sse/services/opencodeServerConnection.ts";
 import { NextResponse } from "next/server";
 import { isQwenworkProvider } from "@omniroute/open-sse/services/qwenwork.ts";
 import { getQwenworkCatalog } from "@omniroute/open-sse/services/qwenworkCatalog.ts";
@@ -130,7 +137,10 @@ import { getAdobeModels } from "./adobeFireflyDiscovery";
 import { getSyncedAvailableModels, getCustomModels, getModelIsHidden } from "@/lib/db/models";
 import { isConnectionUnavailableToAuxiliaryActivity } from "@/lib/exclusiveLeaseIsolation";
 import { AUTHZ_HEADER_PEER_LOCALITY } from "@/server/authz/headers";
-import { isModelSyncLocalSpawnDenied } from "@/shared/services/modelSyncScheduler";
+import {
+  isModelSyncInternalRequest,
+  isModelSyncLocalSpawnDenied,
+} from "@/shared/services/modelSyncScheduler";
 import { fetchCursorAgentModels } from "@/lib/providerModels/cursorAgent";
 import { fetchCursorAvailableModels } from "@/lib/providerModels/cursorAvailableModels";
 import { ensureCursorAutoCatalogEntry } from "@/lib/providerModels/cursorAutoCatalog";
@@ -188,6 +198,7 @@ import { maybeHandleVertexModelDiscovery } from "./vertexDiscovery";
 import { maybeHandleCodeBuddyIntlModelDiscovery } from "./codebuddyIntlDiscovery";
 import { buildChatGptModelsResponse } from "./chatgptModels";
 import {
+  buildLocalCatalogPayload,
   buildNoAuthModelsResponse,
   filterModelsForRoute,
   resolveNoAuthProviderId,
@@ -243,6 +254,44 @@ export async function GET(
       typeof connection?.provider === "string" && connection.provider.trim().length > 0
         ? connection.provider
         : null;
+    if (
+      connectionProvider === "opencode-server" ||
+      (!connection && resolveProviderId(id) === "opencode-server")
+    ) {
+      const provider = "opencode-server";
+      if (isProviderBlockedByIdOrAlias(provider, (await getSettings()).blockedProviders)) {
+        return errorResponse(403, "Provider is disabled");
+      }
+      const connectionId = typeof connection?.id === "string" ? connection.id : id;
+      if (!refresh || preview) {
+        return NextResponse.json(
+          buildLocalCatalogPayload(provider, connectionId, excludeHidden, chatOnly, false)
+        );
+      }
+      try {
+        const models = filterModelsForRoute(
+          provider,
+          await discoverOpencodeServerModels(request.signal),
+          chatOnly
+        );
+        return NextResponse.json({
+          provider,
+          connectionId,
+          models: excludeHidden
+            ? models.filter(({ id }) => !getModelIsHidden(provider, id))
+            : models,
+          source: "api",
+        });
+      } catch (error) {
+        if (
+          error instanceof OpencodeTransportError ||
+          error instanceof OpencodeServerUnavailableError
+        ) {
+          return errorResponse(error.status, error.message);
+        }
+        throw error;
+      }
+    }
     const noAuthProviderId = resolveNoAuthProviderId(id, connectionProvider);
     if (preview && !supportsModelDiscoveryPreview(connectionProvider ?? "")) {
       return errorResponse(400, "Model discovery preview is available for compatible nodes only");
@@ -2384,14 +2433,19 @@ export async function GET(
         });
       }
 
+      // Only a direct refresh can ask public metadata services for newer data.
+      const refreshPublicMetadata = refresh && !isModelSyncInternalRequest(request);
       const liveDiscovery = await fetchCodexDiscoveryModels({
         accessToken: accessToken || null,
         providerSpecificData: connection.providerSpecificData,
         fetchImpl: createCodexDiscoveryFetch(proxy, getProviderOutboundGuard()),
+        refreshClientVersion: refreshPublicMetadata,
       });
-      const githubCatalogDiscovery = await fetchCodexGithubCatalogModels({
-        fetchImpl: createCodexDiscoveryFetch(proxy, "public-only"),
-      });
+      const githubCatalogDiscovery = refreshPublicMetadata
+        ? await fetchCodexGithubCatalogModels({
+            fetchImpl: createCodexDiscoveryFetch(proxy, "public-only"),
+          })
+        : { models: [], failure: undefined };
       if (codexFence && !isCodexConnectionFenceCurrent(codexFence)) {
         return errorResponse(
           409,
@@ -2407,6 +2461,10 @@ export async function GET(
             : liveModels;
         const liveCatalog = reconcileCodexCatalog(enrichedLiveModels);
         const clientVersionSource = getCodexClientVersionSource();
+        const reportedVersionSource =
+          !refreshPublicMetadata && clientVersionSource === "fallback"
+            ? "pinned"
+            : clientVersionSource;
         // #16714: a degraded (refresh-failed) discovery must not shrink the stored catalog.
         const keepStored = shouldKeepStoredCodexCatalog(
           clientVersionSource,
@@ -2429,8 +2487,8 @@ export async function GET(
             mode: codexDiscoveryMode,
             clientVersion: {
               version: getCodexClientVersion(),
-              source: clientVersionSource,
-              ...(clientVersionSource === "fallback"
+              source: reportedVersionSource,
+              ...(reportedVersionSource === "fallback"
                 ? {
                     degraded:
                       "the last version refresh failed, so models gated behind a newer client may be missing",
@@ -2463,7 +2521,9 @@ export async function GET(
       const liveFailureWarning: Record<typeof fallbackSource, string> = {
         cache: "Codex live catalog unavailable — using cached catalog",
         github_catalog: "Codex live catalog unavailable — using GitHub model catalog",
-        local_catalog: "Codex live and GitHub catalogs unavailable — using local catalog",
+        local_catalog: refreshPublicMetadata
+          ? "Codex live and GitHub catalogs unavailable — using local catalog"
+          : "Codex live catalog unavailable — using local catalog",
       };
       // An empty catalog still falls back, and still says so: model-sync's
       // isDegraded* gates key off `source` plus a non-empty `warning`, so a

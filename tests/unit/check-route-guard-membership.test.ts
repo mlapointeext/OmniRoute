@@ -116,24 +116,14 @@ test("6A.8 isSpawnCapableSource: returns false for normal route source", () => {
 });
 
 test("6A.8 findSpawnCapableRoutes: detects real spawn-capable route.ts files", () => {
-  // system/version and db-backups/exportAll are known spawn-capable outside SPAWN_CAPABLE_ROUTE_ROOTS
-  const knownSpawnRoutes = [
-    "src/app/api/system/version/route.ts",
-    "src/app/api/db-backups/exportAll/route.ts",
-  ];
   const found = findSpawnCapableRoutes(repoRoot);
-  for (const r of knownSpawnRoutes) {
-    assert.ok(
-      found.includes(r),
-      `expected ${r} in spawn-capable routes, found: ${found.join(", ")}`
-    );
-  }
+  assert.ok(found.includes("src/app/api/db-backups/exportAll/route.ts"));
+  assert.ok(!found.includes("src/app/api/system/version/route.ts"));
 });
 
 test("6A.8 P1 RESOLVED: spawn-capable system/db-backups routes are classified local-only, not frozen", () => {
-  // RESOLVED 2026-06-13: these 2 spawn-capable routes were moved from KNOWN_UNCLASSIFIED
-  // into LOCAL_ONLY_API_PREFIXES (loopback-enforced before auth). isLocalOnlyPath must match
-  // their api paths, and they must NOT have been re-frozen as debt.
+  // Both management endpoints retain their local-only classification. The backup
+  // export still spawns tar, while version reporting no longer launches an updater.
   assert.equal(isLocalOnlyPath("/api/system/version"), true);
   assert.equal(isLocalOnlyPath("/api/db-backups/exportAll"), true);
   for (const rel of [

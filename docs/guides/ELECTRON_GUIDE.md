@@ -11,7 +11,7 @@ lastUpdated: 2026-06-28
 OmniRoute ships a cross-platform desktop app (Windows / macOS / Linux) built on
 **Electron 45** + **electron-builder 26.18**. The desktop app spawns the Next.js
 standalone server as a child process, points a `BrowserWindow` at it, and adds a
-system tray, auto-updater, IPC bridge, and zero-config secret bootstrap.
+system tray, IPC bridge, and zero-config secret bootstrap.
 
 ## Architecture
 
@@ -23,7 +23,6 @@ system tray, auto-updater, IPC bridge, and zero-config secret bootstrap.
 │ │   (spawned with Electron's Node runtime)   │
 │ ├─ BrowserWindow → http://localhost:PORT     │
 │ ├─ System tray + context menu                │
-│ ├─ Auto-update via electron-updater          │
 │ ├─ Content Security Policy (session headers) │
 │ └─ Secret bootstrap (JWT / API_KEY_SECRET)   │
 └──────────────────────────────────────────────┘
@@ -42,10 +41,9 @@ Confirmed from `electron/package.json`:
 | ------------------ | --------------------------------------------------------- |
 | `electron`         | `^45.2.2`                                                 |
 | `electron-builder` | `^26.18.0`                                                |
-| `electron-updater` | `^6.8.11`                                                 |
 | `better-sqlite3`   | root `^13.0.3` (Node-API prebuilds — no Electron rebuild) |
 | App version        | `3.8.56`                                                  |
-| App id             | `online.omniroute.desktop`                                |
+| App id             | `com.github.mlapointeext.OmniRoute`                       |
 | Product name       | `OmniRoute`                                               |
 
 ## Scripts (root `package.json`)
@@ -250,28 +248,24 @@ prefer the `.env` file, then fully quit (tray, **Quit**) and relaunch.
 Set via `session.defaultSession.webRequest.onHeadersReceived`. Notable directives:
 
 - `frame-ancestors 'none'`, `object-src 'none'`, `child-src 'none'`
-- `connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:* https://*.omniroute.online https://*.omniroute.dev`
+- `connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*`
 - Dev mode adds `'unsafe-eval'` to `script-src` only
 
-## Auto-update
+## Local upgrades
 
-Uses `electron-updater` with the GitHub provider (`cheaper-inference/OmniRoute`).
-
-- `autoDownload = false`, `autoInstallOnAppQuit = true`
-- Events forwarded to renderer via `update-status` IPC:
-  `checking`, `available`, `not-available`, `downloading` (with `percent`), `downloaded`, `error`
-- `installUpdate()` kills the server then calls `autoUpdater.quitAndInstall()`
-- Skipped in dev mode (`!app.isPackaged`)
+Quit the desktop app and install the new local installer for your platform and architecture. The app
+opens your existing data directory on next launch. See [Local builds and release staging](#local-builds-and-release-staging)
+to produce an installer from this checkout.
 
 ## Build Pipeline
 
-1. `npm run build` → Next.js standalone in `.next/standalone`.
-2. `prepare-electron-standalone.mjs` → re-stages into `.next/electron-standalone` and rewrites absolute paths inside `server.js` + `required-server-files.json` so the bundle is relocatable.
-3. `electron-builder` packages `main.js`, `preload.js`, `node_modules`, and `extraResources: { ../.next/electron-standalone → app }`.
+1. `npm run build` writes Next.js standalone into `.build/next/standalone`.
+2. `prepare-electron-standalone.mjs` stages a relocatable runtime under `.build/electron-standalone`.
+3. `electron-builder` packages the Electron application and copies that runtime under the installed app's resources directory.
 
 ### Install with lifecycle scripts disabled
 
-Run `npm ci --ignore-scripts` in `electron/`. The desktop lockfile has no approved install hooks. The release workflow uses the same script-free root install for the shared standalone and the per-runner fallback, then hydrates platform optionals before packaging.
+Run `npm ci --ignore-scripts` in `electron/`. The desktop lockfile has no approved install hooks.
 
 `prepare:bundle` requires the staged `better-sqlite3` package and the Node-API prebuild for the host. For cross-packaging, set `ELECTRON_TARGET_PLATFORM` and `ELECTRON_TARGET_ARCHS` to match the installer targets. The Linux release uses `linux` and `x64,arm64` to check both glibc prebuilds.
 
@@ -284,6 +278,35 @@ Run `npm ci --ignore-scripts` in `electron/`. The desktop lockfile has no approv
 | Linux   | AppImage + DEB (x64 + arm64)              |
 
 NSIS settings: `oneClick: false`, lets the user choose the install directory, creates Desktop and Start-Menu shortcuts.
+
+### Local builds and release staging
+
+Use a supported Node.js version and GNU Make. For a macOS build, install the Xcode Command Line Tools and run `npm ci --ignore-scripts` at the repository root. Linux targets require a running Docker engine with Buildx. They install and verify the target architecture's native dependencies inside Docker.
+
+| Command                                                        | Output                                                                              |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `make build-mac` or `make package-macos`                       | Native macOS DMG                                                                    |
+| `make build-linux`                                             | Loaded Linux server image                                                           |
+| `make build-linux-desktop`                                     | Linux AppImage and DEB                                                              |
+| `make build-all`                                               | macOS DMG, Linux server image, Linux AppImage and DEB                               |
+| `make package-deb`, `make package-rpm`, `make package-flatpak` | Individual Linux installer                                                          |
+| `make package-brew`                                            | Homebrew cask generated from the existing local DMG                                 |
+| `make packages`                                                | Complete release staging set with DMG, DEB, RPM, Flatpak, cask and SHA-256 manifest |
+
+Builds default to the architecture of the host Node.js process. `PACKAGE_ARCH=arm64` or `PACKAGE_ARCH=x64` selects the desktop architecture. A macOS DMG requires native dependencies for that architecture. `LINUX_PLATFORM=linux/arm64` or `LINUX_PLATFORM=linux/amd64` selects the Linux architecture independently, including when running `make packages`.
+
+Focused installers and the cask appear under `dist/local/<version>/<arch>/`. The server image is tagged `omniroute-local:<version>-<arch>`. Set `RELEASE_ASSET_BASE_URL` for `package-brew` and `packages` to the HTTPS directory where you intend to host the assets, with the package version as a path segment. For example, on Apple Silicon:
+
+```bash
+RELEASE_ASSET_BASE_URL=https://github.com/mlapointeext/OmniRoute/releases/download/v3.8.56 make packages
+(cd dist/packages/3.8.56/arm64 && shasum -a 256 -c SHA256SUMS)
+```
+
+On Apple Silicon, add `LINUX_PLATFORM=linux/amd64` to stage the native Mac DMG and the amd64 Linux installers under `dist/packages/<version>/arm64-linux-x64/`. The cask uses the Mac architecture and the staged DMG checksum. The Docker builder must support the requested Linux platform. You can use an existing forwarded Unix socket through `DOCKER_HOST=unix:///path/to/docker.sock` and select its Buildx builder. Docker exports the Linux packages to the Mac running Make, then the Mac builds the DMG.
+
+`dist/packages/<version>/<arch>/` points to the latest complete staging set when the two architectures match. Mixed sets use `<mac-arch>-linux-<linux-arch>`. Earlier complete sets remain under the version directory's `.runs/` until you remove them. Local macOS builds use ad hoc signing. Perform release signing, notarization and uploads separately, and regenerate the cask and manifest from the final DMG bytes if those actions change them.
+
+For the Flatpak, install the matching Freedesktop 25.08 runtime from Flathub before installing the local bundle. The bundle uses app ID `com.github.mlapointeext.OmniRoute`, stores server data under the app's `$XDG_DATA_HOME/omniroute`, and uses the host network to reach model endpoints. Install and exercise the bundle on a Linux desktop with Flatpak's normal sandbox.
 
 ### Microsoft Store edition
 
@@ -369,9 +392,9 @@ Artifacts land in `electron/dist-electron/`:
 
 - `OmniRoute.Setup.X.Y.Z.exe`, `OmniRoute X.Y.Z.exe` (Windows)
 - `OmniRoute-X.Y.Z-mac.dmg`, `OmniRoute-X.Y.Z-arm64-mac.dmg` (macOS)
-- `OmniRoute-X.Y.Z.AppImage`, `omniroute-desktop_X.Y.Z_amd64.deb` (Linux)
+- `OmniRoute-X.Y.Z.AppImage`, `omniroute-fork-desktop_X.Y.Z_amd64.deb` (Linux)
 
-Releases are published to GitHub Releases (`cheaper-inference/OmniRoute`), which is also where `electron-updater` checks for new versions.
+The fork's release configuration points to `mlapointeext/OmniRoute` on GitHub. To upgrade a local installation, install the release package for your platform and architecture.
 
 ## Troubleshooting
 

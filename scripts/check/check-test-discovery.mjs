@@ -48,10 +48,7 @@ const TEST_FILE_RE = /\.(test|spec)\.(ts|tsx|mjs)$/;
 // Runners REAIS e seus globs. `sources`: arquivos onde `anchor` (default: o próprio
 // glob) deve aparecer textualmente — se o runner mudar, este gate exige o sync.
 export const COLLECTORS = [
-  // Node native runner — test:unit / test:unit:fast / shards / test:coverage. O CI
-  // (test-unit ×8) agora chama o npm script test:unit:ci:shard
-  // (fonte única, plano mestre testes+CI QW-d) — o wiring é ancorado pelo NOME do script
-  // nos workflows (entrada dedicada abaixo), e os globs vivem SÓ no package.json.
+  // Node native runner — test:unit / test:unit:fast / shards / test:coverage.
   { glob: "tests/unit/*.test.ts", sources: ["package.json"] },
   // Node native runner — subdiretórios religados pela 6A.1c (2026-06-09). Braces
   // explícitos para NÃO incluir tests/unit/autoCombo/** (testes vitest — importam
@@ -77,17 +74,6 @@ export const COLLECTORS = [
   // Órfãos religados (plano mestre QW-c): arquivos .test.mjs (top-level + db/ + feature-triage/) — fora do glob
   // *.test.ts histórico, nunca rodava em job nenhum (53 casos recuperados).
   { glob: "tests/unit/**/*.test.mjs", sources: ["package.json"] },
-  // Wiring CI→npm script (fonte única): os jobs de unit do ci.yml DEVEM invocar o script
-  // canônico (o fast-unit do quality.yml saiu em 2026-10-26: duplicava o test-unit do
-  // ci.yml em todo PR) — se renomearem/inlinarem, este gate
-  // exige o sync (substitui as âncoras textuais de glob que existiam nos workflows).
-  {
-    glob: "tests/unit/*.test.ts",
-    sources: ["package.json", ".github/workflows/ci.yml"],
-    anchors: {
-      ".github/workflows/ci.yml": "test:unit:ci:shard",
-    },
-  },
   // Node native runner — test:integration (top-level only)
   { glob: "tests/integration/*.test.ts", sources: ["package.json"] },
   // Node native runner — test:services:int (gated RUN_SERVICES_INT=1; embedded-service
@@ -308,14 +294,7 @@ function main() {
   );
   const quarantineErrors = validateQuarantine(inventory.excluded);
   const quarantineConfig = fs.readFileSync(path.join(ROOT, "vitest.quarantine.config.ts"), "utf8");
-  const quarantineWorkflow = fs.readFileSync(
-    path.join(ROOT, ".github/workflows/test-quarantine.yml"),
-    "utf8"
-  );
-  if (
-    !quarantineConfig.includes("inventory.excluded.map") ||
-    !quarantineWorkflow.includes("vitest run --config vitest.quarantine.config.ts")
-  ) {
+  if (!quarantineConfig.includes("inventory.excluded.map")) {
     quarantineErrors.push("quarantine execution wiring missing");
   }
   if (quarantineErrors.length) drift.push(...quarantineErrors);

@@ -144,15 +144,15 @@ test("same offers version renews fetchedAt without rewriting the payload", async
   assert.deepEqual(touches, [fetchedAt]);
 });
 
-test("settings and status expose only opt-in; a legacy key is ignored on write", async (t) => {
+test("retired settings and status reject old authenticated requests without changing stored opt-in", async (t) => {
   process.env.RADAR_ENABLED = "true";
   process.env.JWT_SECRET = "test-radar-everything-free-secret";
   process.env.INITIAL_PASSWORD = "test-radar-everything-free-password";
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
 
   const settings = await import("../../src/app/api/radar/settings/route.ts");
   const status = await import("../../src/app/api/radar/status/route.ts");
-  const { getRadarSettings } = await import("../../src/lib/db/radar.ts");
+  const { getRadarSettings, setRadarOptIn } = await import("../../src/lib/db/radar.ts");
   const token = await new SignJWT({ authenticated: true })
     .setProtectedHeader({ alg: "HS256" })
     .setExpirationTime("1h")
@@ -168,19 +168,19 @@ test("settings and status expose only opt-in; a legacy key is ignored on write",
       })
     );
 
-  assert.deepEqual(await (await settings.GET(new Request(settingsUrl, { headers }))).json(), {
-    optIn: false,
-  });
+  setRadarOptIn(true);
+  const saved = getRadarSettings();
   const supporterKey = `omr_${"b".repeat(40)}`;
-  const response = await post({ optIn: true, supporterKey });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, optIn: true });
-  assert.equal(getRadarSettings().supporterKey, null);
-  assert.equal((await post({ supporterKey })).status, 400);
-  const statusResponse = await status.GET(
-    new Request("http://localhost:20128/api/radar/status", { headers })
-  );
-  assert.deepEqual((await statusResponse.json()).settings, { optIn: true });
+  for (const reply of [
+    await settings.GET(new Request(settingsUrl, { headers })),
+    await post({ optIn: false, supporterKey }),
+    await status.GET(new Request("http://localhost:20128/api/radar/status", { headers })),
+  ]) {
+    assert.equal(reply.status, 404);
+    assert.doesNotMatch(await reply.text(), /omr_/);
+  }
+  assert.deepEqual(getRadarSettings(), saved);
+  assert.equal(fetchMock.mock.callCount(), 0);
 });
 
 test("only the private Radar admin link remains configurable", async () => {

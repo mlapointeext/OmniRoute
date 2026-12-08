@@ -241,6 +241,8 @@ export function parseCatalog(payload: CatalogPayload | null | undefined): {
 
 // ── Request: OpenAI messages → opencode parts ────────────────────────────────
 
+const TEXT_PART_TYPES = new Set(["text", "input_text", "output_text"]);
+
 export function textOf(content: unknown): string {
   if (content == null) return "";
   if (typeof content === "string") return content;
@@ -249,7 +251,7 @@ export function textOf(content: unknown): string {
       .map((part) => {
         if (!part || typeof part !== "object") return "";
         const type = (part as { type?: string }).type;
-        if (type !== "text" && type !== "input_text" && type !== "output_text") return "";
+        if (!type || !TEXT_PART_TYPES.has(type)) return "";
         return String((part as { text?: unknown }).text || "");
       })
       .filter(Boolean)
@@ -340,6 +342,36 @@ function rawMessages(body: Record<string, unknown>): unknown[] {
     return [{ role: "user", content: body.input }];
   }
   return [];
+}
+
+function isSupportedTextContent(content: unknown): boolean {
+  if (content == null || typeof content === "string") return true;
+  const parts = Array.isArray(content) ? content : [content];
+  return parts.every((part: unknown) => {
+    if (!part || typeof part !== "object") return false;
+    const { type, text } = part as PartRecord;
+    // The legacy scalar text-object shape is readable, while explicit array
+    // part types must match the text variants understood by textOf.
+    return (
+      typeof text === "string" &&
+      (typeof type === "string"
+        ? TEXT_PART_TYPES.has(type)
+        : !Array.isArray(content) && type === undefined)
+    );
+  });
+}
+
+/** V2 accepts only text. Check before the v1 file forwarder or text extraction can discard parts. */
+export function hasUnsupportedV2Input(body: Record<string, unknown>): boolean {
+  return rawMessages(body).some((message) => {
+    if (!message || typeof message !== "object") return false;
+    const record = message as PartRecord;
+    if (typeof record.type === "string" && record.type.startsWith("input_")) return true;
+    return (
+      !isSupportedTextContent(record.content) ||
+      (record.type === "function_call_output" && !isSupportedTextContent(record.output))
+    );
+  });
 }
 
 function toTurn(record: PartRecord, role: string, text: string): Turn {
@@ -557,6 +589,8 @@ export function finishReason(info: OpencodeMessageInfo | null, hasToolCalls: boo
   if (finish === "length" || finish === "max_tokens") return "length";
   return "stop";
 }
+
+const SSE_DONE = "data: [DONE]\n\n";
 
 export function sseLine(payload: unknown): string {
   return `data: ${JSON.stringify(payload)}\n\n`;
@@ -817,6 +851,7 @@ export type StreamFrames = {
   toolCall: (call: ToolCall) => string;
   completed: (outcome: StreamOutcome) => string;
   error: (error: unknown) => string;
+  failed: (error: unknown) => string;
 };
 
 function responsesFrames({ id, created, model }: StreamIdentity): StreamFrames {
@@ -856,6 +891,20 @@ function responsesFrames({ id, created, model }: StreamIdentity): StreamFrames {
         response: buildResponsesPayload({ id, created, model, ...outcome }),
       }),
     error: (error) => sseLine({ type: "error", error }),
+    failed: (error) =>
+      "event: response.failed\n" +
+      sseLine({
+        type: "response.failed",
+        response: {
+          id,
+          object: "response",
+          created_at: created,
+          model,
+          status: "failed",
+          output: [],
+          error,
+        },
+      }),
   };
 }
 
@@ -885,6 +934,7 @@ function chatFrames({ id, created, model }: StreamIdentity): StreamFrames {
         usage: usageFromTokens(info?.tokens),
       }),
     error: (error) => sseLine({ error }),
+    failed: (error) => sseLine({ error }) + SSE_DONE,
   };
 }
 
@@ -910,12 +960,12 @@ export function finalStreamFrames(
   if (toolMode && !toolCalls && text) out.push(frames.text(text));
   for (const call of toolCalls || []) out.push(frames.toolCall(call));
   out.push(frames.completed({ text, toolCalls, info: result.info }));
-  out.push("data: [DONE]\n\n");
+  out.push(SSE_DONE);
   return out;
 }
 
 /** A ReadableStream plus an emit/close pair that become no-ops once the client leaves. */
-export function createSseSink(): {
+export function createSseSink(onCancel?: () => void): {
   stream: ReadableStream<Uint8Array>;
   emit: (text: string) => void;
   close: () => void;
@@ -930,6 +980,7 @@ export function createSseSink(): {
     cancel() {
       closed = true;
       controller = null;
+      onCancel?.();
     },
   });
   return {

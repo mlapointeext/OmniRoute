@@ -5,8 +5,6 @@ import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { load as parseYaml } from "js-yaml";
-
 import { loadFamilies } from "../../scripts/check/check-pr-derived-paths.mjs";
 import { renderFreeTierProviderTable } from "../../scripts/docs/freeTierProviderTable.mjs";
 import { loadConfig } from "../../scripts/merge-queue/config.mjs";
@@ -88,15 +86,7 @@ for (const file of [
   });
 }
 
-test("uses the same bot email as the nightly derived refresh workflow", () => {
-  const path = new URL("../../.github/workflows/nightly-derived-refresh.yml", import.meta.url);
-  const workflow = parseYaml(readFileSync(path, "utf8")) as {
-    jobs?: { refresh?: { env?: { BOT_EMAIL?: string } } };
-  };
-  const email = workflow.jobs?.refresh?.env?.BOT_EMAIL;
-  assert.ok(email, "BOT_EMAIL must be set in the nightly workflow");
-  assert.equal(BOT_EMAIL, email);
-});
+
 
 test("allows a verified digits-only README alongside derived files", () => {
   assert.deepEqual(

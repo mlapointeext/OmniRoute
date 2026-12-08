@@ -16,7 +16,7 @@ OmniRoute exposes three different agent-related surfaces. They look similar at f
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- | -------------------- |
 | **A2A — Agent-to-Agent**      | Cross-agent collaboration with peer agents that speak the A2A protocol                                                                     | JSON-RPC 2.0 over HTTP      | A2A v0.3 (open spec) |
 | **ACP — CLI Agents Registry** | Detecting / registering / launching CLI coding agents installed on the user's machine (Cursor, Cline, Codex CLI, Claude Code, Aider, etc.) | HTTP REST                   | OmniRoute-specific   |
-| **Cloud Agents**              | Submitting long-running coding tasks to external cloud services (Codex Cloud, Devin, Jules, Cursor Cloud)                                  | HTTP REST + DB-backed tasks | OmniRoute-specific   |
+| **Cloud Agents**              | Submitting long-running coding tasks to cloud services or an operator-managed OpenCode server                                              | HTTP REST + DB-backed tasks | OmniRoute-specific   |
 
 The three are independent — pick any subset.
 
@@ -133,13 +133,15 @@ Body shape for POST (`customAgentBodySchema` in `src/app/api/acp/agents/route.ts
 
 ### What it is
 
-A uniform interface over third-party cloud coding agents. You submit a prompt + repo URL, OmniRoute dispatches to the right cloud agent, polls status, returns results.
+A uniform interface over coding agents. Submit a prompt and repository reference to dispatch a task, poll its status, and read its result.
 
-### Supported agents (4, all confirmed in `src/lib/cloudAgent/agents/`)
+### Supported agents
 
 - `codex-cloud` — OpenAI Codex Cloud
 - `devin` — Cognition Devin
 - `jules` — Google Jules
+- `cursor-cloud` — Cursor Cloud Agents
+- `opencode-v2` — operator-managed OpenCode v2 server
 
 ### Lifecycle
 
@@ -157,12 +159,12 @@ POST /api/v1/agents/tasks/[id]   (action: "approve" | "message" | "cancel")
   → forwards to provider (or marks cancelled locally)
   ↓
 DELETE /api/v1/agents/tasks/[id]
-  → local cancel
+  → removes the local task record
 ```
 
 ### Auth
 
-⚠️ **All `/api/v1/agents/tasks/*` endpoints require management auth** (commit `588a0333`). Bearer-only callers receive 401 since v3.8.0.
+The task routes use management authentication. OpenCode v2 tasks require an operator credential even when login is disabled.
 
 ### Deep dive
 

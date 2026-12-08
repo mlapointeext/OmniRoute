@@ -1,5 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAgent, getAvailableAgents } from "@/lib/cloudAgent/registry";
+import {
+  getOpencodeTaskCredentials,
+  OPENCODE_TASK_PROVIDER,
+} from "@/lib/cloudAgent/agents/opencodeV2";
+import {
+  canListOpenCodeTasks,
+  requireOpenCodeTaskOperator,
+} from "@/lib/cloudAgent/opencodeTaskApi";
 import { getCloudAgentCredentialFromDb } from "@/lib/cloudAgent/credentials";
 import { getCloudAgentCorsHeaders, requireCloudAgentManagementAuth } from "@/lib/cloudAgent/api";
 import pino from "pino";
@@ -12,6 +20,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   devin: "Devin",
   "codex-cloud": "Codex Cloud",
   "cursor-cloud": "Cursor Cloud",
+  [OPENCODE_TASK_PROVIDER]: "OpenCode v2",
 };
 
 interface ProviderHealth {
@@ -30,7 +39,10 @@ async function checkProviderHealth(providerId: string): Promise<ProviderHealth> 
     return { id: providerId, name, connected: false, latencyMs: 0, error: "Unknown provider" };
   }
 
-  const credentials = getCloudAgentCredentialFromDb(providerId);
+  const credentials =
+    providerId === OPENCODE_TASK_PROVIDER
+      ? getOpencodeTaskCredentials()
+      : getCloudAgentCredentialFromDb(providerId);
   if (!credentials) {
     return {
       id: providerId,
@@ -73,6 +85,14 @@ export async function GET(request: NextRequest) {
     if (authError) return authError;
 
     const agentIds = getAvailableAgents();
+    if (agentIds.includes(OPENCODE_TASK_PROVIDER)) {
+      if (!(await canListOpenCodeTasks(request))) {
+        agentIds.splice(agentIds.indexOf(OPENCODE_TASK_PROVIDER), 1);
+      } else {
+        const operatorError = await requireOpenCodeTaskOperator(request, "health");
+        if (operatorError) return operatorError;
+      }
+    }
     const results = await Promise.all(agentIds.map(checkProviderHealth));
 
     return NextResponse.json(

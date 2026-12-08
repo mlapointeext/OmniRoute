@@ -1,4 +1,3 @@
-import initializeCloudSync from "@/shared/services/initializeCloudSync";
 import { startModelSyncScheduler } from "@/shared/services/modelSyncScheduler";
 import { startModelHealthCheckScheduler } from "@/shared/services/modelHealthCheckScheduler";
 import { isAutomatedTestProcess } from "@/shared/utils/testProcess";
@@ -33,16 +32,10 @@ export async function ensureCloudSyncInitialized() {
   }
   if (!initialized) {
     try {
-      await initializeCloudSync();
       await backfillVolcPlanAutoSync();
       startModelSyncScheduler();
       startModelHealthCheckScheduler();
 
-      // startAll() runs each interval job's first tick synchronously, so it has to
-      // come after initializeCloudSync(). The old wiring got that ordering two
-      // different ways: the budget reset was started right here, and the health
-      // check's first sweep sat behind a 10s timer. Awaiting the init is a firmer
-      // guarantee than the timer was.
       const registry = getJobRegistry();
       registerBudgetResetJob(registry);
       registerTokenHealthCheck(registry);

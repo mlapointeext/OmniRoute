@@ -393,7 +393,7 @@ test("retry readback never backfills unrelated legacy rows, even after resetting
   assert.deepEqual(row(legacyId), before);
 });
 
-test("import cloud sync is fire-and-forget and retries do not schedule it", async () => {
+test("key import and idempotent retry make no Cloud Sync request", async () => {
   await settings.updateSettings({ cloudEnabled: true });
   let calls = 0;
   const saved = globalThis.fetch;
@@ -409,12 +409,11 @@ test("import cloud sync is fire-and-forget and retries do not schedule it", asyn
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("import hung")), 2000)),
     ]);
     assert.equal(response.status, 201);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.ok(calls > 0);
-    const before = calls;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 0, "the initial import attempted outbound fetch");
     assert.equal((await send({ id, key, name: "ignored" })).status, 200);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(calls, before);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 0, "the idempotent retry attempted outbound fetch");
   } finally {
     globalThis.fetch = saved;
     await settings.updateSettings({ cloudEnabled: false });

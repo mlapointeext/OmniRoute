@@ -1,10 +1,9 @@
-import { printHeading, printInfo, printSuccess, printError, printWarning } from "../io.mjs";
+import { printInfo, printError, printWarning, printSuccess } from "../io.mjs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { t } from "../i18n.mjs";
 import { npmBin, npmExecInvocation } from "../npm-exec.mjs";
 import { readPidFile, isPidRunning } from "../utils/pid.mjs";
 import { resolveDataDir } from "../data-dir.mjs";
@@ -58,16 +57,6 @@ export async function getLatestVersion(execFn = execFileAsync, platform = proces
   } catch {
     return null;
   }
-}
-
-function compareVersions(a, b) {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
-    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
-  }
-  return 0;
 }
 
 export async function createBackup() {
@@ -266,166 +255,17 @@ function reportManagedOutcome(state, { previous, target, stateFile, logFile }) {
 }
 
 export function registerUpdate(program) {
-  program
-    .command("update")
-    .description(t("update.checking"))
-    .option("--check", "Check for available update — exit 0 if up-to-date, exit 1 if outdated")
-    .option("--apply", "Install latest version automatically (npm install -g)")
-    .option("--changelog", "Show changelog for the latest release")
-    .option("--dry-run", "Show what would be updated without applying")
-    .option("--no-backup", "Skip backup creation")
-    .option("--yes", "Skip confirmation prompt")
-    .option(
-      "--rollback-on-failure",
-      "Restore the previous version and data if the new one fails to start (global npm install on Linux, daemon service)"
-    )
-    .action(async (opts, cmd) => {
-      const globalOpts = cmd.optsWithGlobals();
-      const exitCode = await runUpdateCommand({ ...opts, output: globalOpts.output });
-      if (exitCode !== 0) process.exit(exitCode);
-    });
+  const command = program.command("update").description("Show instructions for installing a local upgrade");
+  for (const flag of ["--check", "--apply", "--changelog", "--dry-run", "--no-backup", "--yes", "--rollback-on-failure"]) {
+    command.addOption(command.createOption(flag).hideHelp());
+  }
+  command.action(async () => {
+    const exitCode = await runUpdateCommand();
+    if (exitCode !== 0) process.exit(exitCode);
+  });
 }
 
-export async function runUpdateCommand(opts = {}) {
-  const checkOnly = opts.check ?? false;
-  const applyNow = opts.apply ?? false;
-  const showChangelog = opts.changelog ?? false;
-  const dryRun = opts.dryRun ?? false;
-  const skipBackup = !(opts.backup ?? true);
-  const skipConfirm = opts.yes ?? applyNow;
-  const rollbackOnFailure = opts.rollbackOnFailure ?? false;
-
-  const current = await getCurrentVersion();
-  const latest = await getLatestVersion();
-
-  if (!current) {
-    printError("Could not determine current version");
-    return 1;
-  }
-
-  if (!latest) {
-    printError("Could not check latest version. Is npm available?");
-    return 1;
-  }
-
-  if (showChangelog) {
-    try {
-      const { stdout } = await execFileAsync(
-        ...npmExecInvocation(process.platform, npmBin(), ["view", "omniroute", "changelog"], {
-          timeoutMs: 15000,
-        })
-      );
-      if (stdout.trim()) {
-        console.log(stdout.trim());
-      } else {
-        console.log(`Changelog: https://github.com/your-org/omniroute/releases/tag/v${latest}`);
-      }
-    } catch {
-      console.log(`Changelog: https://github.com/your-org/omniroute/releases/tag/v${latest}`);
-    }
-    return 0;
-  }
-
-  printHeading("OmniRoute Update");
-  console.log(`  Current version: ${current}`);
-  console.log(`  Latest version:  ${latest}`);
-
-  const cmp = compareVersions(current, latest);
-  if (cmp >= 0) {
-    printSuccess("You are running the latest version!");
-    return 0;
-  }
-
-  console.log(`\n  Update available: ${current} → ${latest}`);
-
-  if (checkOnly) {
-    console.log("\n  Run `omniroute update --apply` to install automatically.");
-    return 1; // exit 1 = outdated (useful for scripts)
-  }
-
-  if (dryRun) {
-    console.log(
-      "\n  [DRY RUN] Would run: npm install -g omniroute@latest --include=optional --legacy-peer-deps --ignore-scripts"
-    );
-    if (!skipBackup) console.log("  [DRY RUN] Would create backup in ~/.omniroute/backups/");
-    if (rollbackOnFailure) {
-      console.log(
-        "  [DRY RUN] --rollback-on-failure: would snapshot the data and the package and restore them if the new version fails to start."
-      );
-    }
-    return 0;
-  }
-
-  if (!skipBackup) {
-    printInfo("Creating backup...");
-    const backupPath = await createBackup();
-    if (backupPath) {
-      printSuccess(`Backup created: ${backupPath}`);
-    } else {
-      printError("Failed to create backup. Aborting update.");
-      return 1;
-    }
-  }
-
-  if (!skipConfirm) {
-    const readline = await import("node:readline");
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const answer = await new Promise((resolve) =>
-      rl.question(`Proceed with update to ${latest}? [y/N] `, resolve)
-    );
-    rl.close();
-    if (!/^y(es)?$/i.test(answer)) {
-      printInfo("Update aborted.");
-      return 0;
-    }
-  }
-
-  if (rollbackOnFailure) {
-    const managed = await runManagedUpdateFromCli({ current, latest });
-    if (managed.handled) return managed.exitCode;
-  }
-
-  printInfo("Updating OmniRoute...");
-  try {
-    const { execSync } = await import("child_process");
-    // --include=optional keeps the optionalDependencies (better-sqlite3, keytar,
-    // tls-client, llmlingua SLM stack) on update so an omit=optional config can't drop them.
-    execSync(
-      "npm install -g omniroute@latest --include=optional --legacy-peer-deps --ignore-scripts",
-      {
-        stdio: "inherit",
-      }
-    );
-    // Trust-but-verify: `npm install -g` exits 0 even when a shadowing local install
-    // (e.g. ~/node_modules/omniroute ahead of the global prefix on PATH) means the
-    // binary the user actually runs was not touched. Re-read the running binary's
-    // version and warn instead of lying about success (#9475).
-    const afterVersion = await getCurrentVersion();
-    if (afterVersion && compareVersions(afterVersion, latest) < 0) {
-      printError(
-        `Global install updated to ${latest}, but the running binary still reports ${afterVersion}.`
-      );
-      console.log(
-        "  A local `node_modules/omniroute` is likely shadowing the global install on PATH."
-      );
-      console.log("  Diagnose with:");
-      console.log("    which -a omniroute");
-      console.log("    command -v omniroute");
-      console.log("    npm prefix -g");
-      console.log(
-        "  Then remove the shadowing local copy (e.g. `npm uninstall omniroute` from its directory)"
-      );
-      console.log("  or reorder PATH so the global bin comes first.");
-      return 1;
-    }
-    printSuccess(`Installed omniroute@${latest} to disk.`);
-    await printPostApplyGuidance(latest);
-    return 0;
-  } catch (err) {
-    printError(`Update failed: ${err.message}`);
-    printInfo("Restore from backup:");
-    const backupDir = path.join(homedir(), ".omniroute", "backups");
-    printInfo(`  ls ${backupDir}`);
-    return 1;
-  }
+export async function runUpdateCommand() {
+  printError("Install an operator-supplied local artifact to upgrade OmniRoute.");
+  return 1;
 }

@@ -5,13 +5,9 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const parserPath = join(root, "node_modules/onnxruntime-node/script/install-utils.js");
-const action = parse(
-  readFileSync(join(root, ".github/actions/npm-ci-retry/action.yml"), "utf8")
-) as { runs: { steps: Array<{ name?: string; env?: Record<string, string>; run?: string }> } };
 
 type Observation = { value: boolean | null; isUndefined: boolean };
 
@@ -161,169 +157,9 @@ test("npm lifecycle receives an explicit caller flag without a project npmrc", (
   });
 });
 
-test("the composite npm ci environment skips ONNX without npm custom config delivery", () => {
-  const install = action.runs.steps.find((step) => step.name === "npm ci (with retry)");
-  assert.ok(install, "the actual installation step must exist");
-  assert.deepEqual(parserProbe(install.env ?? {}, true), {
-    value: false,
-    isUndefined: false,
-  });
-});
-
-type InstallStep = {
-  uses?: string;
-  run?: string;
-  env?: Record<string, string>;
-  "working-directory"?: string;
-};
-type Workflow = {
-  env?: Record<string, string>;
-  defaults?: { run?: { "working-directory"?: string } };
-  jobs: Record<
-    string,
-    {
-      env?: Record<string, string>;
-      defaults?: { run?: { "working-directory"?: string } };
-      steps: InstallStep[];
-    }
-  >;
-};
-
-const directRootInstalls = [
-  ["build", "build"],
-  ["electron-release", "web-build"],
-  ["electron-release", "build"],
-  ["mutation-redundancy", "stryker-nobail"],
-  ["nightly-llm-security", "promptfoo-guard"],
-  ["nightly-llm-security", "garak"],
-  ["nightly-mutation", "stryker"],
-  ["nightly-property", "property-random-seed"],
-  ["nightly-resilience", "heap"],
-  ["nightly-resilience", "chaos"],
-  ["nightly-resilience", "k6-soak"],
-  ["nightly-resilience", "a11y"],
-  ["nightly-schemathesis", "schemathesis"],
-  ["radar-export", "publish-export"],
-] as const;
-
-function installEnvironment(workflow: Workflow, jobName: string, step: InstallStep) {
-  const job = workflow.jobs[jobName];
-  const cwd =
-    step["working-directory"] ??
-    job.defaults?.run?.["working-directory"] ??
-    workflow.defaults?.run?.["working-directory"] ??
-    ".";
-  assert.equal(cwd, ".", "the recorded entrypoint must install the checkout root");
-  return { ...workflow.env, ...job.env, ...step.env };
-}
-
-for (const [workflowName, jobName] of directRootInstalls) {
-  test(`root install ${workflowName}/${jobName} delivers skip to npm lifecycle`, () => {
-    const workflow = parse(
-      readFileSync(join(root, ".github/workflows", `${workflowName}.yml`), "utf8")
-    ) as Workflow;
-    const step = workflow.jobs[jobName].steps.find(
-      (entry) => entry.run?.trim() === "npm ci" || entry.uses === "./.github/actions/npm-ci-retry"
-    );
-    assert.ok(step, "the audited npm ci root entrypoint must exist");
-    const effective = installEnvironment(workflow, jobName, step);
-    if (step.uses === "./.github/actions/npm-ci-retry") {
-      const install = action.runs.steps.find((entry) => entry.name === "npm ci (with retry)");
-      assert.ok(install?.env);
-      assert.match(install.run ?? "", /npm ci --ignore-scripts/);
-      Object.assign(effective, install.env);
-    }
-    // Only the installation flag crosses this boundary: GitHub expressions and
-    // secrets from unrelated job environment are not needed by this local probe.
-    const flag = effective.ONNXRUNTIME_NODE_INSTALL;
-    assert.deepEqual(
-      parserProbe(flag === undefined ? {} : { ONNXRUNTIME_NODE_INSTALL: flag }, true),
-      {
-        value: false,
-        isUndefined: false,
-      }
-    );
-  });
-}
-
-test("the action source participates in the exact dependency cache identity", () => {
-  const parsed = parse(
-    readFileSync(join(root, ".github/actions/npm-ci-retry/action.yml"), "utf8")
-  ) as {
-    runs: { steps: Array<{ id?: string; with?: Record<string, string> }> };
-  };
-  const cache = parsed.runs.steps.find((step) => step.id === "node-modules");
-  assert.ok(cache?.with);
-  assert.ok(cache.with.key.includes("'.github/actions/npm-ci-retry/action.yml'"));
-  assert.equal(cache.with["restore-keys"], undefined);
-});
-
 test("legacy npmrc compatibility remains while explicit caller delivery is added", () => {
   const lines = readFileSync(join(root, ".npmrc"), "utf8").split("\n");
   assert.ok(lines.includes("onnxruntime-node-install=skip"));
-});
-
-test("comments and environment on another step cannot supply the install flag", () => {
-  const workflow = parse(`
-# ONNXRUNTIME_NODE_INSTALL: skip
-jobs:
-  build:
-    steps:
-      - run: npm ci
-      - run: echo finished
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-`) as Workflow;
-  assert.equal(
-    installEnvironment(workflow, "build", workflow.jobs.build.steps[0]).ONNXRUNTIME_NODE_INSTALL,
-    undefined
-  );
-});
-
-test("step environment overrides job and workflow installation defaults", () => {
-  const workflow: Workflow = {
-    env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
-    jobs: { build: { env: { ONNXRUNTIME_NODE_INSTALL: "skip" }, steps: [] } },
-  };
-  const effective = installEnvironment(workflow, "build", {
-    run: "npm ci",
-    env: { ONNXRUNTIME_NODE_INSTALL: "true" },
-  });
-  assert.equal(parserProbe(effective).value, true);
-});
-
-test(
-  "the actual composite shell carries its step environment into npm lifecycle",
-  { skip: process.platform === "win32" && "composite Bash contract runs on the Linux runner" },
-  () => {
-    const install = action.runs.steps.find((step) => step.name === "npm ci (with retry)");
-    assert.ok(install?.run);
-    assert.deepEqual(parserProbe(install.env ?? {}, install.run), {
-      value: false,
-      isUndefined: false,
-    });
-  }
-);
-
-test("direct install flags do not become workflow or job defaults for downstream consumers", () => {
-  for (const [workflowName, jobName] of directRootInstalls) {
-    const workflow = parse(
-      readFileSync(join(root, ".github/workflows", `${workflowName}.yml`), "utf8")
-    ) as Workflow;
-    assert.equal(workflow.env?.ONNXRUNTIME_NODE_INSTALL, undefined);
-    assert.equal(workflow.jobs[jobName].env?.ONNXRUNTIME_NODE_INSTALL, undefined);
-    for (const step of workflow.jobs[jobName].steps) {
-      if (step.run?.trim() !== "npm ci")
-        assert.equal(step.env?.ONNXRUNTIME_NODE_INSTALL, undefined);
-    }
-  }
-});
-
-test("only the composite installation step receives the explicit flag", () => {
-  for (const step of action.runs.steps) {
-    if (step.name !== "npm ci (with retry)")
-      assert.equal(step.env?.ONNXRUNTIME_NODE_INSTALL, undefined);
-  }
 });
 
 test("the excluded Docker checkout install explicitly disables lifecycle scripts", () => {

@@ -1,17 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { buttonVariants } from "@omniroute/ui-kit/button";
-import { Button, Card } from "@/shared/components";
+import { Card } from "@/shared/components";
 import Icon from "@/shared/components/Icon";
-import { ViewerStatus } from "./ChangelogStates";
-import {
-  CHANGELOG_GITHUB_URL,
-  CHANGELOG_RAW_URL,
-  getLatestChangelogMarkdown,
-} from "@/shared/utils/releaseNotes";
+import { CHANGELOG_GITHUB_URL } from "@/shared/utils/releaseNotes";
 
 function resolveChangelogHref(href: string | undefined): string | null {
   if (!href) return null;
@@ -50,6 +44,8 @@ function splitReleases(markdown: string): string[] {
 }
 
 const markdownComponents: Components = {
+  // Release images do not load from outside this installation.
+  img: () => null,
   h1({ children }) {
     return <h1 className="ci-heading mb-6 text-2xl">{children}</h1>;
   },
@@ -116,45 +112,8 @@ const markdownComponents: Components = {
   },
 };
 
-export default function ChangelogViewer() {
+export default function ChangelogViewer({ markdown }: { markdown: string }) {
   const t = useTranslations("changelogPage");
-  const [markdown, setMarkdown] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    async function fetchChangelog() {
-      try {
-        const res = await fetch(CHANGELOG_RAW_URL, { cache: "no-store" });
-        if (!res.ok) throw new Error(`Changelog fetch failed with ${res.status}`);
-
-        const text = await res.text();
-        setMarkdown(getLatestChangelogMarkdown(text, 10));
-      } catch (err) {
-        console.error(err);
-        setError(true);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    fetchChangelog();
-  }, []);
-
-  if (loading) {
-    return <ViewerStatus busy icon="sync" message={t("loading")} />;
-  }
-
-  if (error) {
-    return (
-      <ViewerStatus tone="error" icon="error_outline" message={t("changelogLoadFailed")}>
-        <Button variant="secondary" onClick={() => globalThis.location.reload()}>
-          {t("retry")}
-        </Button>
-      </ViewerStatus>
-    );
-  }
-
   return (
     <div className="flex flex-col gap-4">
       {splitReleases(markdown).map((release, index) => (

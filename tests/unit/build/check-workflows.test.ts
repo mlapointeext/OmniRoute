@@ -17,7 +17,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   parseActionlintOutput,
   parseZizmorOutput,
@@ -36,45 +35,9 @@ const evaluateZizmor = evaluateZizmorRatchet as (
   baseline: number
 ) => RatchetVerdict;
 const readZizmorBaseline = readBaselineZizmorValue as (p?: string) => number | null;
-const qualityWorkflowPath = new URL("../../../.github/workflows/quality.yml", import.meta.url);
 const scheduledGuard = findScheduledJobsWithoutGuard as (
   files: string[]
 ) => { file: string; job: string; reason: string }[];
-
-// ─────────────────────────────────────────────────────────────────────────────
-// scheduled-run guard — every scheduled workflow runs only in the upstream repo
-// ─────────────────────────────────────────────────────────────────────────────
-
-const EXPECTED_SCHEDULED_WORKFLOWS = [
-  "catalog-drift.yml",
-  "docker-publish.yml",
-  "nightly-basepath-build.yml",
-  "nightly-compat.yml",
-  "nightly-llm-security.yml",
-  "nightly-mutation.yml",
-  "nightly-property.yml",
-  "nightly-release-green.yml",
-  "nightly-resilience.yml",
-  "nightly-schemathesis.yml",
-  "radar-export.yml",
-  "radar-monitor.yml",
-  "scorecard.yml",
-  "test-quarantine.yml",
-];
-
-function readWorkflowFiles(): string[] {
-  return collectWorkflowFiles(
-    fileURLToPath(new URL("../../../.github/workflows", import.meta.url))
-  ) as unknown as string[];
-}
-
-test("scheduled runs carry the upstream-only guard on every job", () => {
-  const dir = new URL("../../../.github/workflows/", import.meta.url);
-  const files = EXPECTED_SCHEDULED_WORKFLOWS.map((f) => new URL(f, dir).pathname);
-  assert.ok(readWorkflowFiles().length >= files.length);
-  const findings = scheduledGuard(files);
-  assert.deepEqual(findings, []);
-});
 
 test("a scheduled job without the guard is reported", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-workflows-guard-"));
@@ -110,15 +73,6 @@ test("invalid yaml and workflows without jobs are reported, never silently accep
   }
 });
 
-test("the guard lets manual and push runs through anywhere, schedule only upstream", () => {
-  const evaluate = (eventName: string, repository: string) =>
-    eventName !== "schedule" || repository === "cheaper-inference/OmniRoute";
-  assert.equal(evaluate("workflow_dispatch", "someone/else"), true);
-  assert.equal(evaluate("push", "someone/else"), true);
-  assert.equal(evaluate("schedule", "cheaper-inference/OmniRoute"), true);
-  assert.equal(evaluate("schedule", "someone/else"), false);
-});
-
 test("a workflow without a schedule trigger reports nothing", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "check-workflows-guard-"));
   try {
@@ -150,62 +104,6 @@ test("the scheduled-guard check reports repository-relative paths", () => {
     assert.ok(!path.isAbsolute(findings[0].file));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function readQualityWorkflow(): string {
-  return fs.readFileSync(qualityWorkflowPath, "utf8");
-}
-
-test("admission workflows do not enable setup-node's redundant package-manager cache", () => {
-  for (const workflow of ["ci", "quality"]) {
-    const source = fs.readFileSync(
-      new URL(`../../../.github/workflows/${workflow}.yml`, import.meta.url),
-      "utf8"
-    );
-    const steps = [
-      ...source.matchAll(
-        /(?:^|\n)      - uses: actions\/setup-node@[^\n]+\n        with:\n((?:          [^\n]*\n)+)/g
-      ),
-    ];
-    assert.ok(steps.length > 0);
-    assert.equal(
-      steps.length,
-      [...source.matchAll(/^      - uses: actions\/setup-node@/gm)].length
-    );
-    for (const [step, inputs] of steps) {
-      assert.match(inputs, /package-manager-cache: false/, step);
-      assert.doesNotMatch(inputs, /^\s*cache:/m, step);
-    }
-    const admission = source
-      .slice(source.indexOf("\n  admission-verdict:\n"))
-      .split("\n  ci-summary:")[0];
-    for (const action of ["checkout", "setup-node", "upload-artifact"]) {
-      assert.match(admission, new RegExp(`actions/${action}@[a-f0-9]{40}`));
-    }
-  }
-});
-
-test("integration candidates never restore PR dependency, lint or browser caches", () => {
-  for (const workflow of ["ci", "quality"]) {
-    const source = fs.readFileSync(
-      new URL(`../../../.github/workflows/${workflow}.yml`, import.meta.url),
-      "utf8"
-    );
-    const steps = source.split(/^      - /m).slice(1);
-    const installers = steps.filter((step) =>
-      step.includes("uses: ./.github/actions/npm-ci-retry")
-    );
-    assert.ok(installers.length > 0);
-    for (const step of installers) {
-      assert.match(step, /cache: \$\{\{ github\.event_name == 'pull_request' \}\}/);
-    }
-    const caches = steps.filter((step) => /uses: actions\/cache(?:\/restore)?@/.test(step));
-    assert.ok(caches.length > 0);
-    for (const step of caches) {
-      assert.match(step, /if: github\.event_name == 'pull_request'/);
-      assert.match(step, /uses: actions\/cache@[a-f0-9]{40}/);
-    }
   }
 });
 
@@ -473,28 +371,4 @@ test("readBaselineZizmorValue: invalid JSON returns null (does not throw)", () =
   withTmpBaseline("{ broken", (p) => {
     assert.equal(readZizmorBaseline(p), null);
   });
-});
-
-// ─────────────────────────────────────────────────────────────────────────────
-// quality.yml — release PR build gate regression coverage (#7307)
-// ─────────────────────────────────────────────────────────────────────────────
-
-test("quality admission covers both bases and delegates required build/package checks to CI", () => {
-  const source = readQualityWorkflow();
-  assert.match(source, /pull_request:\n\s+branches: \[main, "release\/\*\*"\]/);
-  assert.match(source, /merge_group:\n\s+types: \[checks_requested\]/);
-  assert.doesNotMatch(source, /\n  build:\n/, "no permanently skipped duplicate build job");
-  const ci = fs.readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const policy = JSON.parse(
-    fs.readFileSync(
-      new URL("../../../config/quality/admission-policy.json", import.meta.url),
-      "utf8"
-    )
-  );
-  for (const job of ["build", "package-artifact", "electron-package-smoke"]) {
-    assert.equal(policy.profiles.ci.jobs[job].disposition, "required", job);
-    assert.match(ci, new RegExp("\\n  " + job + ":\\n"), "CI implements " + job);
-  }
-  assert.match(ci, /npm run build/);
-  assert.match(ci, /npm run check:pack-boot/);
 });

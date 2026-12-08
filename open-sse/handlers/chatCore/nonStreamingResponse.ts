@@ -92,6 +92,7 @@ import {
 import { routingFinishReason } from "../chatCore/routingFinishReason.ts";
 import { resolveSessionTurn } from "./agentContext.ts";
 import { hasTrustedEmptyTurn, inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
+import { inheritNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import {
   getProviderCredentials,
   getProviderCredentialsWithQuotaPreflight,
@@ -1033,8 +1034,10 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
         providerResponse: responseBody,
         clientResponse: translatedResponse,
       });
+      const result = createErrorResult(HTTP_STATUS.BAD_REQUEST, guardrailMessage);
+      inheritNoReplayResponse(providerResponse, result.response);
       return {
-        response: createErrorResult(HTTP_STATUS.BAD_REQUEST, guardrailMessage),
+        response: result,
         carry: {
           translatedBody,
           currentModel,
@@ -1170,14 +1173,16 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
           apiKeyId: apiKeyInfo?.id ?? null,
         })
       );
+      const result = createErrorResult(
+        HTTP_STATUS.BAD_GATEWAY,
+        malformedMessage,
+        null,
+        malformed.code,
+        malformed.type
+      );
+      inheritNoReplayResponse(providerResponse, result.response);
       return {
-        response: createErrorResult(
-          HTTP_STATUS.BAD_GATEWAY,
-          malformedMessage,
-          null,
-          malformed.code,
-          malformed.type
-        ),
+        response: result,
         carry: {
           translatedBody,
           currentModel,
@@ -1360,15 +1365,18 @@ export async function runNonStreamingResponse(deps: NonStreamingDeps) {
     return {
       response: {
         success: true,
-        response: inheritCodexResponseFence(
+        response: inheritNoReplayResponse(
           providerResponse,
-          inheritEmptyTurnPolicy(
+          inheritCodexResponseFence(
             providerResponse,
-            maybeWrapForcedNonStreamingResponsesJson({
-              clientRequestedResponsesStream,
-              body: translatedResponse,
-              headers: responseHeaders,
-            })
+            inheritEmptyTurnPolicy(
+              providerResponse,
+              maybeWrapForcedNonStreamingResponsesJson({
+                clientRequestedResponsesStream,
+                body: translatedResponse,
+                headers: responseHeaders,
+              })
+            )
           )
         ),
       },

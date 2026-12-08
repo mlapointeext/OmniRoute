@@ -6,7 +6,6 @@ import { Alert } from "@omniroute/ui-kit/alert";
 import { Badge, type BadgeTone } from "@omniroute/ui-kit/badge";
 
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { Checkbox } from "@omniroute/ui-kit/checkbox";
 import { PageHeader } from "@omniroute/ui-kit/page-header";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
@@ -29,8 +28,6 @@ import NotionSourceCard from "./components/NotionSourceCard";
 import ObsidianSourceCard from "./components/ObsidianSourceCard";
 import VscodeTokenAliasCard from "./VscodeTokenAliasCard";
 
-const BUILD_TIME_CLOUD_URL = process.env.NEXT_PUBLIC_CLOUD_URL || null;
-const CLOUD_ACTION_TIMEOUT_MS = 15000;
 
 type TranslationValues = Record<string, string | number | boolean | Date>;
 type CloudflaredTunnelPhase =
@@ -162,18 +159,7 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
   const [allModels, setAllModels] = useState([]);
   const [modelsLoading, setModelsLoading] = useState(true);
 
-  // Cloud sync state
-  const [cloudEnabled, setCloudEnabled] = useState(false);
-  const [showCloudModal, setShowCloudModal] = useState(false);
-  const [acknowledgeCloudUpload, setAcknowledgeCloudUpload] = useState(false);
-  const [showDisableModal, setShowDisableModal] = useState(false);
-  const [cloudSyncing, setCloudSyncing] = useState(false);
-  const [cloudStatus, setCloudStatus] = useState(null);
-  const [syncStep, setSyncStep] = useState(""); // "syncing" | "verifying" | "disabling" | "done" | ""
-  const [modalSuccess, setModalSuccess] = useState(false); // show success state in modal before closing
   const [selectedProvider, setSelectedProvider] = useState(null); // for provider models popup
-  const [cloudBaseUrl, setCloudBaseUrl] = useState(BUILD_TIME_CLOUD_URL); // dynamic cloud URL from API response
-  const [cloudConfigured, setCloudConfigured] = useState(Boolean(BUILD_TIME_CLOUD_URL));
   const [_mcpStatus, setMcpStatus] = useState<any>(null);
   const [_a2aStatus, setA2aStatus] = useState<any>(null);
   const [searchProviders, setSearchProviders] = useState<any[]>([]);
@@ -414,32 +400,7 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
     return chatCount + imageCount + otherMedia + utilityFixed + modelUtility + searchCount;
   }, [endpointData, searchProviders]);
 
-  const postCloudAction = async (action, timeoutMs = CLOUD_ACTION_TIMEOUT_MS) => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch("/api/sync/cloud", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action,
-          ...(action === "enable" ? { acknowledgeCredentialUpload: acknowledgeCloudUpload } : {}),
-        }),
-        signal: controller.signal,
-      });
-      const data = await res.json().catch(() => ({}));
-      return { ok: res.ok, status: res.status, data };
-    } catch (error) {
-      if (error?.name === "AbortError") {
-        return { ok: false, status: 408, data: { error: t("cloudRequestTimeout") } };
-      }
-      return { ok: false, status: 500, data: { error: error.message || t("cloudRequestFailed") } };
-    } finally {
-      clearTimeout(timeoutId);
-    }
-  };
-
-  const loadCloudSettings = async (
+  const loadEndpointSettings = async (
     shouldApplyState: () => boolean = () => true
   ): Promise<EndpointTunnelVisibility> => {
     try {
@@ -456,13 +417,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
           return tunnelVisibility;
         }
 
-        setCloudEnabled(data.cloudEnabled || false);
-        if (typeof data.cloudConfigured === "boolean") {
-          setCloudConfigured(data.cloudConfigured);
-        }
-        if (data.cloudUrl) {
-          setCloudBaseUrl(data.cloudUrl);
-        }
         if (data.machineId) {
           setResolvedMachineId(data.machineId);
         }
@@ -488,7 +442,7 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
         return tunnelVisibility;
       }
     } catch (error) {
-      console.log("Error loading cloud settings:", error);
+      console.log("Error loading endpoint settings:", error);
     }
 
     return DEFAULT_TUNNEL_VISIBILITY;
@@ -498,7 +452,7 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
     let mounted = true;
 
     const loadPage = async () => {
-      const tunnelVisibility = await loadCloudSettings(() => mounted);
+      const tunnelVisibility = await loadEndpointSettings(() => mounted);
 
       if (!mounted) return;
       setLoading(false);
@@ -558,33 +512,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
     });
   };
 
-  const handleCloudToggle = (checked) => {
-    if (checked) {
-      if (!cloudConfigured) {
-        setCloudStatus({
-          type: "warning",
-          message: translateOrFallback(
-            "cloudSyncNotConfigured",
-            "Cloud sync is not configured on this instance."
-          ),
-        });
-        return;
-      }
-      setAcknowledgeCloudUpload(false);
-      setShowCloudModal(true);
-    } else {
-      setShowDisableModal(true);
-    }
-  };
-
-  // Auto-dismiss cloudStatus after 5s
-  useEffect(() => {
-    if (cloudStatus) {
-      const timer = setTimeout(() => setCloudStatus(null), 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [cloudStatus]);
-
   useEffect(() => {
     if (cloudflaredNotice) {
       const timer = setTimeout(() => setCloudflaredNotice(null), 5000);
@@ -628,101 +555,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
     showNgrokTunnel,
     showTailscaleFunnel,
   ]);
-
-  const dispatchCloudChange = () => {
-    globalThis.dispatchEvent(new Event("cloud-status-changed"));
-  };
-
-  const handleEnableCloud = async () => {
-    if (!acknowledgeCloudUpload || !cloudConfigured) return;
-    setCloudSyncing(true);
-    setModalSuccess(false);
-    setSyncStep("syncing");
-    try {
-      const { ok, status, data } = await postCloudAction("enable");
-      if (ok) {
-        setSyncStep("verifying");
-
-        // Brief delay so user sees the verifying step
-        await new Promise((r) => setTimeout(r, 600));
-
-        // Sync succeeded — mark as enabled regardless of verify result
-        setCloudEnabled(true);
-        setSyncStep("done");
-        setModalSuccess(true);
-        setCloudSyncing(false);
-        dispatchCloudChange();
-
-        // Show success in modal for a moment, then close
-        await new Promise((r) => setTimeout(r, 1200));
-        setShowCloudModal(false);
-        setModalSuccess(false);
-
-        if (data.verified) {
-          setCloudStatus({ type: "success", message: t("cloudConnectedVerified") });
-        } else {
-          setCloudStatus({
-            type: "warning",
-            message: data.verifyError
-              ? t("connectedVerificationPendingWithError", { error: data.verifyError })
-              : t("connectedVerificationPending"),
-          });
-        }
-
-        // Update cloud URL from API response (fixes undefined/v1 when env var not set)
-        if (data.cloudUrl) {
-          setCloudBaseUrl(data.cloudUrl);
-        }
-        // Reload settings to ensure fresh state
-        await loadCloudSettings();
-      } else {
-        // Sync failed — provide a helpful error message
-        let errorMessage = data.error || t("failedEnable");
-        if (status === 502 || status === 408) {
-          errorMessage = t("cloudWorkerUnreachable");
-        }
-        setCloudStatus({ type: "error", message: errorMessage });
-        setShowCloudModal(false);
-      }
-    } catch (error) {
-      setCloudStatus({ type: "error", message: error.message || t("connectionFailed") });
-      setShowCloudModal(false);
-    } finally {
-      setCloudSyncing(false);
-      setSyncStep("");
-    }
-  };
-
-  const handleConfirmDisable = async () => {
-    setCloudSyncing(true);
-    setSyncStep("syncing");
-
-    try {
-      // Step 1: Sync latest data from cloud
-      await postCloudAction("sync");
-
-      setSyncStep("disabling");
-
-      // Step 2: Disable cloud
-      const { ok, data } = await postCloudAction("disable");
-
-      if (ok) {
-        setCloudEnabled(false);
-        setCloudStatus({ type: "success", message: t("cloudDisabledSuccess") });
-        setShowDisableModal(false);
-        dispatchCloudChange();
-        await loadCloudSettings();
-      } else {
-        setCloudStatus({ type: "error", message: data.error || t("failedDisable") });
-      }
-    } catch (error) {
-      console.log("Error disabling cloud:", error);
-      setCloudStatus({ type: "error", message: t("failedDisable") });
-    } finally {
-      setCloudSyncing(false);
-      setSyncStep("");
-    }
-  };
 
   const handleCloudflaredAction = async (action: "enable" | "disable") => {
     setCloudflaredBusy(true);
@@ -1105,12 +937,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
   const displayBaseUrl = useDisplayBaseUrl();
   const displayApiUrl = `${displayBaseUrl}/v1`;
   const publicDisplayApiUrl = isPublicDisplayBaseUrl(displayBaseUrl) ? displayApiUrl : null;
-  const normalizedCloudBaseUrl = cloudBaseUrl
-    ? resolvedMachineId && !cloudBaseUrl.endsWith(`/${resolvedMachineId}`)
-      ? `${cloudBaseUrl}/${resolvedMachineId}`
-      : cloudBaseUrl
-    : null;
-  const cloudEndpointNew = normalizedCloudBaseUrl ? `${normalizedCloudBaseUrl}/v1` : null;
 
   if (loading) {
     return (
@@ -1142,15 +968,9 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
       : []),
   ];
   const preferredTunnelUrl = activeTunnelUrls[0]?.url ?? null;
-  const currentEndpoint =
-    preferredTunnelUrl ??
-    (cloudEnabled && cloudEndpointNew ? cloudEndpointNew : null) ??
-    displayApiUrl;
+  const currentEndpoint = preferredTunnelUrl ?? displayApiUrl;
   const activeUrls = [
     ...activeTunnelUrls,
-    ...(cloudEnabled && cloudEndpointNew
-      ? [{ label: t("activeCloud"), url: cloudEndpointNew, key: "active_cloud" }]
-      : []),
     { label: t("activeLocal"), url: localApiUrl, key: "active_local" },
   ].filter(
     (candidate, index, candidates) =>
@@ -1317,35 +1137,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
             {t("title")}
           </h2>
 
-          {/* Cloud Status Toast */}
-          {cloudStatus && (
-            <Alert
-              variant={
-                cloudStatus.type === "success"
-                  ? "success"
-                  : cloudStatus.type === "warning"
-                    ? "warning"
-                    : "critical"
-              }
-              className="mb-4 animate-in fade-in slide-in-from-top-2 duration-300"
-              icon={
-                <Icon
-                  name={
-                    cloudStatus.type === "success"
-                      ? "check_circle"
-                      : cloudStatus.type === "warning"
-                        ? "warning"
-                        : "error"
-                  }
-                  size={18}
-                />
-              }
-              description={cloudStatus.message}
-              dismissLabel={tc("close")}
-              onDismiss={() => setCloudStatus(null)}
-            />
-          )}
-
           {/* Active URLs bar */}
           {activeUrls.length > 0 && (
             <div className="mb-4 rounded-lg border border-primary/20 bg-primary/5 p-3">
@@ -1441,68 +1232,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
                   total: visibleTunnelCount,
                 })}
               </span>
-            </div>
-
-            {/* Cloud OmniRoute — wraps below sm: the text block keeps a minimum width so the
-              status pill and the action move to the next line instead of squeezing it; only
-              the URL may break anywhere ("Cloud sync d|estination" at 390 px, F4). */}
-            <div className="flex flex-wrap items-center gap-3 py-3">
-              <Icon name="cloud" size={18} className="text-info" />
-              <div className="flex-1 min-w-[12rem]">
-                <span className="text-sm font-medium">{t("cloudOmniroute")}</span>
-                <p
-                  className="text-xs text-text-muted break-words"
-                  data-testid="cloud-sync-destination"
-                >
-                  {translateOrFallback(
-                    "cloudUploadDestination",
-                    "Cloud sync destination (not local backups):"
-                  )}{" "}
-                  {/* break-all only for a URL: the "Not configured" fallback is words (review I-1). */}
-                  <span className={cloudBaseUrl ? "break-all" : undefined}>
-                    {cloudBaseUrl || tc("notConfigured")}
-                  </span>
-                </p>
-              </div>
-              <Badge
-                variant="outline"
-                shape="pill"
-                tone={cloudEnabled ? "success" : undefined}
-                className="shrink-0"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${cloudEnabled ? "bg-success animate-pulse" : "bg-text-muted"}`}
-                />
-                {cloudEnabled ? tc("active") : tc("disabled")}
-              </Badge>
-              {cloudEnabled ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon="cloud_off"
-                  onClick={() => handleCloudToggle(false)}
-                  disabled={cloudSyncing}
-                  className="shrink-0 border-error/30 text-error hover:bg-error/10"
-                >
-                  {t("disableCloud")}
-                </Button>
-              ) : cloudConfigured ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  icon="cloud_upload"
-                  onClick={() => handleCloudToggle(true)}
-                  disabled={cloudSyncing}
-                  className="shrink-0"
-                >
-                  {t("enableCloud")}
-                </Button>
-              ) : (
-                <Badge variant="outline" shape="pill" className="shrink-0">
-                  {tc("notConfigured")}
-                </Badge>
-              )}
             </div>
 
             {/* Cloudflare Quick Tunnel */}
@@ -2167,174 +1896,6 @@ export default function APIPageClient({ machineId }: Readonly<APIPageClientProps
           </div>
         </Card>
       </SegmentedPanel>
-
-      {/* Cloud Enable Modal */}
-      <Modal
-        isOpen={showCloudModal}
-        title={t("enableCloudTitle")}
-        onClose={() => setShowCloudModal(false)}
-      >
-        <div className="flex flex-col gap-4">
-          <div className="bg-info-bg border border-info/30 rounded-lg p-4">
-            <p className="text-sm text-info font-medium mb-2">{t("whatYouGet")}</p>
-            <ul className="text-sm text-info space-y-1">
-              <li>• {t("cloudBenefitAccess")}</li>
-              <li>• {t("cloudBenefitShare")}</li>
-              <li>• {t("cloudBenefitPorts")}</li>
-              <li>• {t("cloudBenefitEdge")}</li>
-            </ul>
-          </div>
-
-          <div className="bg-warning-bg border border-warning/30 rounded-lg p-4">
-            <p className="text-sm text-warning font-medium mb-1">{tc("note")}</p>
-            <ul className="text-sm text-warning space-y-1">
-              <li>• {t("cloudSessionNote")}</li>
-              <li>• {t("cloudUnstableNote")}</li>
-            </ul>
-          </div>
-
-          <div className="rounded-lg border border-error/40 bg-error/10 p-4">
-            <p className={cloudBaseUrl ? "text-sm break-all" : "text-sm"}>
-              {cloudBaseUrl || tc("notConfigured")}
-            </p>
-            <p className="text-sm mt-2">
-              {translateOrFallback(
-                "cloudUploadWarning",
-                "Cloud sync is disabled by default on new installations. Enabling it uploads provider API keys, OAuth access/refresh tokens, OmniRoute API keys, and configuration to the destination above, now and during future syncs. This is separate from local Storage backups. Only enable it if you trust that server."
-              )}
-            </p>
-            <Checkbox
-              className="mt-3 text-sm"
-              checked={acknowledgeCloudUpload}
-              onChange={(event) => setAcknowledgeCloudUpload(event.target.checked)}
-              label={translateOrFallback(
-                "cloudUploadConsent",
-                "I understand and authorize uploading my credentials to this destination."
-              )}
-            />
-          </div>
-
-          {/* Sync Progress / Success */}
-          {(cloudSyncing || modalSuccess) && (
-            <div
-              role="status"
-              className={`flex items-center gap-3 p-3 rounded-lg border transition-all duration-300 ${
-                modalSuccess ? "bg-success/10 border-success/30" : "bg-primary/10 border-primary/30"
-              }`}
-            >
-              {modalSuccess ? (
-                <Icon name="check_circle" className="text-success text-xl" />
-              ) : (
-                <Spinner decorative size="sm" className="text-primary" />
-              )}
-              <div className="flex-1">
-                <p
-                  className={`text-sm font-medium ${
-                    modalSuccess ? "text-success" : "text-primary"
-                  }`}
-                >
-                  {modalSuccess && t("cloudConnected")}
-                  {!modalSuccess && syncStep === "syncing" && t("connectingToCloud")}
-                  {!modalSuccess && syncStep === "verifying" && t("verifyingConnection")}
-                </p>
-              </div>
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <Button
-              onClick={handleEnableCloud}
-              fullWidth
-              disabled={cloudSyncing || modalSuccess || !acknowledgeCloudUpload || !cloudConfigured}
-            >
-              {cloudSyncing ? (
-                <span className="flex items-center gap-2">
-                  <Spinner decorative size="sm" />
-                  {syncStep === "syncing" ? t("connecting") : t("verifying")}
-                </span>
-              ) : modalSuccess ? (
-                <span className="flex items-center gap-2">
-                  <Icon name="check" className="text-sm" />
-                  {t("connected")}
-                </span>
-              ) : (
-                t("enableCloud")
-              )}
-            </Button>
-            <Button
-              onClick={() => setShowCloudModal(false)}
-              variant="ghost"
-              fullWidth
-              disabled={cloudSyncing || modalSuccess}
-            >
-              {tc("cancel")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Disable Cloud Modal */}
-      <Modal
-        isOpen={showDisableModal}
-        title={t("disableCloudTitle")}
-        onClose={() => !cloudSyncing && setShowDisableModal(false)}
-      >
-        <div className="flex flex-col gap-4">
-          <div className="bg-error-bg border border-error/30 rounded-lg p-4">
-            <div className="flex items-start gap-3">
-              <Icon name="warning" className="text-error" />
-              <div>
-                <p className="text-sm text-error font-medium mb-1">{tc("warning")}</p>
-                <p className="text-sm text-error">{t("disableWarning")}</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Sync Progress */}
-          {cloudSyncing && (
-            <div
-              role="status"
-              className="flex items-center gap-3 p-3 bg-primary/10 border border-primary/30 rounded-lg"
-            >
-              <Spinner decorative size="sm" className="text-primary" />
-              <div className="flex-1">
-                <p className="text-sm font-medium text-primary">
-                  {syncStep === "syncing" && t("syncingData")}
-                  {syncStep === "disabling" && t("disablingCloud")}
-                </p>
-              </div>
-            </div>
-          )}
-
-          <p className="text-sm text-text-muted">{t("disableConfirm")}</p>
-
-          <div className="flex gap-2">
-            <Button
-              onClick={handleConfirmDisable}
-              fullWidth
-              disabled={cloudSyncing}
-              variant="danger"
-            >
-              {cloudSyncing ? (
-                <span className="flex items-center gap-2">
-                  <Spinner decorative size="sm" />
-                  {syncStep === "syncing" ? t("syncing") : t("disabling")}
-                </span>
-              ) : (
-                t("disableCloud")
-              )}
-            </Button>
-            <Button
-              onClick={() => setShowDisableModal(false)}
-              variant="ghost"
-              fullWidth
-              disabled={cloudSyncing}
-            >
-              {tc("cancel")}
-            </Button>
-          </div>
-        </div>
-      </Modal>
 
       <Modal
         isOpen={showTailscaleInstallModal}

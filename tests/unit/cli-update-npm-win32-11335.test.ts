@@ -66,7 +66,7 @@ test("#11335 every npm call in update.mjs routes through the helper", () => {
     invocationCalls.length,
     "each npmBin() call site must go through npmExecInvocation() alongside it"
   );
-  assert.ok(npmBinCalls.length >= 2, "both the version and changelog lookups must be covered");
+  assert.equal(npmBinCalls.length, 1, "the retired command cannot look up a changelog");
   assert.equal(
     /npmExecOptions\(/.test(src),
     false,
@@ -79,29 +79,13 @@ test("#11335 the shell is only enabled where argv is literal (Hard Rule #13)", (
     new URL("../../bin/cli/commands/update.mjs", import.meta.url),
     "utf8"
   );
-  // Both call sites pass a literal argv array to npmExecInvocation(); nothing
+  // The retained lookup passes a literal argv array to npmExecInvocation(); nothing
   // interpolated reaches the shell. If that ever changes, this assertion is the thing
   // that should fail. npmExecInvocation() additionally refuses to join a token that
   // is not a literal — covered in cli-npm-exec-dep0190-15327.test.ts.
   const argvArrays = src.match(/npmExecInvocation\([\s\S]*?\[([^\]]*)\]/g) || [];
-  assert.ok(argvArrays.length >= 2);
+  assert.equal(argvArrays.length, 1);
   for (const argv of argvArrays) {
     assert.equal(/\$\{|\+\s*\w|\.\.\./.test(argv), false, `argv must stay literal: ${argv}`);
   }
-});
-
-test("CLI updater preserves the supported peer-dependency install mode", () => {
-  const src = fs.readFileSync(
-    new URL("../../bin/cli/commands/update.mjs", import.meta.url),
-    "utf8"
-  );
-
-  assert.match(
-    src,
-    /\[DRY RUN\] Would run: npm install -g omniroute@latest --include=optional --legacy-peer-deps --ignore-scripts/
-  );
-  assert.match(
-    src,
-    /execSync\(\s*"npm install -g omniroute@latest --include=optional --legacy-peer-deps --ignore-scripts"/
-  );
 });

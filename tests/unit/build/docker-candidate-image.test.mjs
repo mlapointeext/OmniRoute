@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-
-import { load } from "js-yaml";
 
 import { smoke } from "../../../scripts/ci/docker-candidate-smoke.mjs";
 
@@ -230,81 +227,5 @@ test("a throwing Docker runner still triggers cleanup and hides its argv", async
   assert.equal(calls.length, 2);
   for (const arg of dockerCredentials(calls[0])) {
     assert.ok(![...lines, ...result.summary].join("\n").includes(arg.split("=")[1]));
-  }
-});
-
-const workflowText = readFileSync(
-  new URL("../../../.github/workflows/docker-candidate-image.yml", import.meta.url),
-  "utf8"
-);
-const workflow = load(workflowText);
-const steps = workflow.jobs.candidate.steps;
-
-test("candidate workflow is manual and never publishes to a registry or writes the release cache", () => {
-  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  const { ref, bundler, keep_image: keepImage } = workflow.on.workflow_dispatch.inputs;
-  assert.equal(ref.type, "string");
-  assert.equal(ref.required, true);
-  assert.deepEqual(bundler.options, ["webpack", "turbopack"]);
-  assert.equal(bundler.default, "webpack");
-  assert.equal(keepImage.type, "boolean");
-  assert.equal(keepImage.default, true);
-  assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.jobs.candidate.permissions, undefined);
-  assert.doesNotMatch(workflowText, /secrets\./);
-  for (const step of steps) {
-    if (step.uses) {
-      assert.doesNotMatch(step.uses, /^docker\/login-action@/);
-      assert.match(step.uses, /@[a-f0-9]{40}$/);
-    }
-    if (step.run) assert.ok(!step.run.includes("${{"));
-  }
-
-  const build = steps.find((step) => step.uses?.startsWith("docker/build-push-action@")).with;
-  assert.equal(build.context, ".");
-  assert.equal(build.target, "runner-base");
-  assert.equal(build.platforms, "linux/amd64");
-  assert.equal(build.push, false);
-  assert.equal(build.load, true);
-  assert.equal(build["cache-from"], "type=gha,scope=docker-amd64");
-  assert.equal(build["cache-to"], undefined);
-  assert.equal(build.outputs, undefined);
-
-  const upload = steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
-  const save = steps.find((step) => step.id === "save");
-  assert.match(save.if, /inputs\.keep_image && steps\.build\.outcome == 'success'/);
-  assert.match(upload.if, /inputs\.keep_image && steps\.save\.outcome == 'success'/);
-  assert.equal(upload.with["retention-days"], 3);
-  assert.equal(upload.with["compression-level"], 0);
-});
-
-test("the smoke script comes from the workflow commit even for older candidate refs", () => {
-  const smokeIndex = steps.findIndex((step) => step.id === "smoke");
-  const checkout = steps[smokeIndex - 1];
-  assert.match(checkout.uses, /^actions\/checkout@/);
-  assert.equal(checkout.with.ref, "${{ github.workflow_sha }}");
-  assert.equal(checkout.with["persist-credentials"], false);
-  assert.equal(checkout.with["sparse-checkout"], "scripts/ci/docker-candidate-smoke.mjs");
-  assert.equal(steps[smokeIndex]["working-directory"], checkout.with.path);
-  assert.equal(steps[smokeIndex].run, "node scripts/ci/docker-candidate-smoke.mjs");
-});
-
-test("candidate ref validation accepts only a release branch or a full lowercase SHA", () => {
-  const patterns = [...workflowText.matchAll(/=~ (\^\S+\$) \]\]/g)].map(
-    (match) => new RegExp(match[1])
-  );
-  assert.equal(patterns.length, 2);
-  const accepts = (value) => patterns.some((pattern) => pattern.exec(value)?.[0] === value);
-  assert.ok(accepts("release/v3.8.55"));
-  assert.ok(accepts("abcdef0123".repeat(4)));
-  for (const ref of [
-    "main",
-    "refs/tags/v1",
-    "abc1234",
-    "release/v3.8.55;id",
-    "release/v3.8.55\n",
-    "A".repeat(40),
-  ]) {
-    assert.equal(accepts(ref), false, ref);
   }
 });

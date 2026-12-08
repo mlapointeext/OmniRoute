@@ -1212,7 +1212,12 @@ export function assembleStandalone({
   // 1. Copy <distDir>/standalone -> outDir (skip when outDir IS the standalone dir — in-place mode)
   fsSync.mkdirSync(resolvedOutDir, { recursive: true });
   if (resolvedOutDir !== standaloneDir) {
-    fsSync.cpSync(standaloneDir, resolvedOutDir, { recursive: true });
+    // Electron keeps nested package links (for example npm's .bin links).
+    // Copy them verbatim so relative links stay inside the relocated tree.
+    fsSync.cpSync(standaloneDir, resolvedOutDir, {
+      recursive: true,
+      verbatimSymlinks: materializeSymlinks,
+    });
   }
 
   // 1.5. Standalone server.js is CJS — strip "type":"module" from the copied package.json.

@@ -11,6 +11,8 @@ import { isRequireApiKeyValueEnabled } from "@/shared/utils/requireApiKeyValue.m
  * Priority: DB override > process.env > definition.defaultValue
  */
 export function resolveFeatureFlag(key: string): string {
+  // Stored overrides and environment values from earlier builds are inert.
+  if (key === "RADAR_ENABLED") return "false";
   const dbOverride = getFeatureFlagOverride(key);
   if (dbOverride !== undefined) return dbOverride;
 

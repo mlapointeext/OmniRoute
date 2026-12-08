@@ -6,7 +6,7 @@
 # All targets delegate to the canonical package.json scripts (single source of truth).
 
 help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
 install: ## Install dependencies (auto-generates .env from .env.example)
 	npm install
@@ -67,3 +67,23 @@ env-sync: ## Sync .env from .env.example
 
 clean: ## Remove build artifacts
 	rm -rf .build dist coverage .eslintcache
+
+LOCAL_PACKAGE_TARGETS = build-mac build-linux build-linux-desktop build-all packages \
+                        package-macos package-deb package-rpm package-flatpak package-brew
+
+.PHONY: $(LOCAL_PACKAGE_TARGETS)
+export PACKAGE_ARCH LINUX_PLATFORM RELEASE_ASSET_BASE_URL
+
+build-mac: ## Build the native macOS DMG
+build-linux: ## Build and load the Linux server image with Docker
+build-linux-desktop: ## Build Linux AppImage and DEB installers with Docker
+build-all: ## Build the macOS DMG, Linux server and Linux desktop installers
+packages: ## Stage DMG, DEB, RPM, Flatpak, Homebrew cask and SHA-256 manifest
+package-macos: ## Build the native macOS DMG
+package-deb: ## Build the Linux DEB installer with Docker
+package-rpm: ## Build the Linux RPM installer with Docker
+package-flatpak: ## Build the Linux Flatpak bundle with Docker
+package-brew: ## Generate the Homebrew cask from an existing local DMG
+
+$(LOCAL_PACKAGE_TARGETS):
+	node scripts/build/local-packages.mjs $@

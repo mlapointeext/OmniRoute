@@ -67,17 +67,13 @@ function asProxyConfig(value: unknown): ProxyConfig {
   return (value as ProxyConfig) || null;
 }
 
-// Resolve the egress addresses (the addresses the upstream actually saw) from
-// cache — never blocking the request. Warm them in the background for next
-// time. null until the first warm completes; direct (no proxy) is also tracked.
+// Read any locally cached diagnostic without starting a network probe.
 async function resolveCachedEgress(proxy: unknown): Promise<EgressObservation | null> {
   try {
-    const { getCachedEgressObservation, warmEgressIp } = await import("../../lib/proxyEgress");
+    const { getCachedEgressObservation } = await import("../../lib/proxyEgress");
     const { proxyConfigToUrl } = await import("@omniroute/open-sse/utils/proxyDispatcher.ts");
     const proxyUrl = proxy ? proxyConfigToUrl(proxy) : null;
-    const observation = getCachedEgressObservation(proxyUrl);
-    warmEgressIp(proxyUrl);
-    return observation;
+    return getCachedEgressObservation(proxyUrl);
   } catch {
     // egress visibility is best-effort; never break the request path
     return null;
@@ -262,7 +258,7 @@ export async function logProxyJournal(input: ProxyJournalInput): Promise<void> {
   }
 
   const servedTiming = servedTimingPair(attempts);
-  const servedEgress = egressIps.get(proxyInfo?.proxy) ?? null;
+  const servedEgress = egressIps.get(proxyInfo?.proxy ?? null) ?? null;
   const servedEntry = logProxyEvent({
     status: result.success
       ? "success"

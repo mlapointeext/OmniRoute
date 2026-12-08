@@ -91,6 +91,7 @@ import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb";
 import { updatePendingScope } from "@/lib/usage/pendingRequestScope";
 
 import { normalizeExecutorResult } from "./upstreamTimeouts.ts";
+import { inheritNoReplayResponse, isNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import {
   logTerminalProviderResponse,
   relogFallbackDiagnostic,
@@ -732,6 +733,7 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
   if (
     (providerResponse.status === HTTP_STATUS.UNAUTHORIZED ||
       providerResponse.status === HTTP_STATUS.FORBIDDEN) &&
+    !isNoReplayResponse(providerResponse) &&
     !hadStreamOptions && // Skip refresh if failure may be from stream_options removal, not auth
     // Codex recovery already ran through the owner-checked pipeline. Never bypass it here.
     !(pipelineRecovered && provider === "codex") &&
@@ -1169,16 +1171,18 @@ async function runStreamingResponseInner(deps: StreamingDeps) {
         cacheSource: "upstream",
       });
       persistFailureUsage(statusCode, errorCode);
+      const result = createErrorResult(
+        statusCode,
+        errMsg,
+        retryAfterMs,
+        upstreamErrorCode,
+        upstreamErrorType,
+        upstreamErrorBody,
+        { passthrough: sourceFormat === FORMATS.CLAUDE }
+      );
+      inheritNoReplayResponse(providerResponse, result.response);
       return {
-        response: createErrorResult(
-          statusCode,
-          errMsg,
-          retryAfterMs,
-          upstreamErrorCode,
-          upstreamErrorType,
-          upstreamErrorBody,
-          { passthrough: sourceFormat === FORMATS.CLAUDE }
-        ),
+        response: result,
         carry: {
           upstreamHttpSelection,
           translatedBody,

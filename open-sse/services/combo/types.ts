@@ -144,6 +144,8 @@ export type HandleComboChatOptions = {
   body: Record<string, unknown>;
   combo: ComboLike;
   handleSingleModel: HandleSingleModel;
+  /** The current combo invocation's terminal-response latch, for its outer target timer. */
+  latchNoReplayResponse?: (response: Response, supersedes?: Response) => Response;
   isModelAvailable?: IsModelAvailable;
   log: ComboLogger;
   settings?: Record<string, unknown> | null;

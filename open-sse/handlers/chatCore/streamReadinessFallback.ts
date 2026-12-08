@@ -16,6 +16,7 @@ import type { HttpAttemptSelection } from "../../utils/providerHttpAttempts.ts";
  */
 import { ensureStreamReadiness, type StreamReadinessResult } from "../../utils/streamReadiness.ts";
 import { isRegisteredFeatureFlagEnabled } from "../../utils/registeredFeatureFlag.ts";
+import { isNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import { isPublicProviderSafetyCode } from "../../utils/providerSafety.ts";
 import { convertJsonBodyWithinCap } from "./jsonBodyToSse.ts";
 
@@ -235,7 +236,10 @@ export async function maybeFallbackAfterReadiness(ctx: ReadinessFallbackContext)
   finalBody: unknown;
   upstreamHttpSelection?: HttpAttemptSelection | null;
 }> {
-  if (!isRegisteredFeatureFlagEnabled("STREAM_READINESS_STALL_RETRY")) {
+  if (
+    isNoReplayResponse(ctx.failedBody) ||
+    !isRegisteredFeatureFlagEnabled("STREAM_READINESS_STALL_RETRY")
+  ) {
     return {
       readiness: ctx.streamReadiness,
       providerResponse: ctx.failedBody,

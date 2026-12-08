@@ -117,8 +117,8 @@ describe("Electron hidden-start window lifecycle", () => {
     );
     assert.match(
       readyBlock,
-      /\}\s*setupIpcHandlers\(\);\s*setupAutoUpdater\(\);/,
-      "IPC and updater setup must remain active when no renderer was created"
+      /\}\s*setupIpcHandlers\(\);\s*startHealthWatchdog\(\);/,
+      "IPC and the embedded server health watchdog must start without a renderer"
     );
   });
 });

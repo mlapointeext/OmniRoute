@@ -20,8 +20,6 @@ delete process.env.RADAR_ENABLED;
 
 const core = await import("../../src/lib/db/core.ts");
 const { clearAllFeatureFlagOverrides } = await import("../../src/lib/db/featureFlags.ts");
-const { isFeatureFlagEnabled, resolveAllFeatureFlags } =
-  await import("../../src/shared/utils/featureFlags.ts");
 const { FREE_MODEL_BUDGETS, computeFreeModelTotals, computePublicFreeHeadline } =
   await import("../../open-sse/config/freeModelCatalog.ts");
 const headlineBeforeRadar = computePublicFreeHeadline();
@@ -43,110 +41,8 @@ function resetState() {
   clearAllFeatureFlagOverrides();
 }
 
-function mockGetRequest(url: string): Request {
-  return new Request(url, { method: "GET" });
-}
-
-function mockPostRequest(url: string, body?: unknown): Request {
-  return new Request(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-}
-
-test("Radar inertia with and without access to the screens", async (t) => {
-  await t.test("Radar routes return 404 when the flag is off", async () => {
-    resetState();
-    process.env.RADAR_ENABLED = "false";
-
-    const { GET: catalogGet } = await import("../../src/app/api/radar/catalog/route.ts");
-    const { POST: syncPost } = await import("../../src/app/api/radar/sync/route.ts");
-    const { POST: settingsPost } = await import("../../src/app/api/radar/settings/route.ts");
-
-    const catalogRes = await catalogGet(mockGetRequest("http://localhost:20128/api/radar/catalog"));
-    assert.equal(catalogRes.status, 404, "GET /api/radar/catalog must 404 when disabled");
-
-    const syncRes = await syncPost(mockPostRequest("http://localhost:20128/api/radar/sync"));
-    assert.equal(syncRes.status, 404, "POST /api/radar/sync must 404 when disabled");
-
-    const settingsRes = await settingsPost(
-      mockPostRequest("http://localhost:20128/api/radar/settings", { optIn: true })
-    );
-    assert.equal(settingsRes.status, 404, "POST /api/radar/settings must 404 when disabled");
-
-    const { GET: promotionsGet } = await import("../../src/app/api/radar/promotions/route.ts");
-    const { POST: promotionsSync } =
-      await import("../../src/app/api/radar/promotions/sync/route.ts");
-    const promotionsRes = await promotionsGet(
-      mockGetRequest("http://localhost:20128/api/radar/promotions")
-    );
-    assert.equal(promotionsRes.status, 404, "GET /api/radar/promotions must 404 when disabled");
-
-    const promotionsSyncRes = await promotionsSync(
-      mockPostRequest("http://localhost:20128/api/radar/promotions/sync")
-    );
-    assert.equal(
-      promotionsSyncRes.status,
-      404,
-      "POST /api/radar/promotions/sync must 404 when disabled"
-    );
-
-    const { POST: starStart } = await import("../../src/app/api/radar/star/start/route.ts");
-    const { POST: starPoll } = await import("../../src/app/api/radar/star/poll/route.ts");
-    const { POST: starRecheck } = await import("../../src/app/api/radar/star/recheck/route.ts");
-    const { DELETE: starDelete } = await import("../../src/app/api/radar/star/route.ts");
-    const starUrl = "http://localhost:20128/api/radar/star";
-    for (const [handler, request] of [
-      [starStart, mockPostRequest(starUrl + "/start")],
-      [starPoll, mockPostRequest(starUrl + "/poll")],
-      [starRecheck, mockPostRequest(starUrl + "/recheck")],
-      [starDelete, new Request(starUrl, { method: "DELETE" })],
-    ] as const) {
-      assert.equal((await handler(request)).status, 404, request.url);
-    }
-
-    // Paste-key activation UI: the new page.tsx form submits optIn+supporterKey
-    // together in one POST. Same 404-before-anything-else gate must apply to
-    // that combined shape — pasting a key with the flag off must be a no-op,
-    // never touching the DB or the Zod body validation.
-    const settingsWithKeyRes = await settingsPost(
-      mockPostRequest("http://localhost:20128/api/radar/settings", {
-        optIn: true,
-        supporterKey: "omr_abcdef01234567890abcdef01234567890abcdef",
-      })
-    );
-    assert.equal(
-      settingsWithKeyRes.status,
-      404,
-      "POST /api/radar/settings with optIn+supporterKey together must also 404 when disabled"
-    );
-  });
-
-  await t.test("RADAR_ENABLED resolves to 'true' with no override", () => {
-    resetState();
-
-    assert.equal(
-      isFeatureFlagEnabled("RADAR_ENABLED"),
-      true,
-      "RADAR_ENABLED must resolve to enabled by default"
-    );
-
-    const resolved = resolveAllFeatureFlags().find((f) => f.key === "RADAR_ENABLED");
-    assert.ok(resolved, "RADAR_ENABLED must be a registered feature flag definition");
-    assert.equal(
-      resolved!.effectiveValue,
-      "true",
-      "RADAR_ENABLED effective value must be 'true' with no override present"
-    );
-    assert.equal(
-      resolved!.source,
-      "default",
-      "RADAR_ENABLED must resolve from the definition default, not a DB/env override"
-    );
-  });
-
-  await t.test("without opt-in, sync makes no fetch and boot creates no timer", async () => {
+test("retired Radar keeps bundled catalog and local summaries available", async (t) => {
+  await t.test("legacy sync makes no fetch and boot creates no timer", async () => {
     resetState();
 
     let fetchCalls = 0;
@@ -157,13 +53,13 @@ test("Radar inertia with and without access to the screens", async (t) => {
       },
     });
 
-    assert.deepEqual(result, { status: "opt_out" });
+    assert.deepEqual(result, { status: "disabled" });
     assert.equal(fetchCalls, 0);
     assert.equal(initRadarSyncScheduler(), false);
   });
 
   await t.test(
-    "without opt-in, getRadarCatalog() returns exactly the baseline and skips the cache",
+    "getRadarCatalog() returns exactly the baseline and skips the hosted cache",
     () => {
       resetState();
 

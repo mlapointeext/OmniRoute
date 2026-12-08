@@ -96,7 +96,14 @@ const STATUS_OPTIONS: { value: TaskStatus | "all"; labelKey: string }[] = [
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function getAgentInfo(providerId: string) {
-  return CLOUD_AGENTS.find((a) => a.id === providerId) || CLOUD_AGENTS[0];
+  return (
+    CLOUD_AGENTS.find((agent) => agent.id === providerId) ?? {
+      name: providerId === "opencode-v2" ? "OpenCode v2" : providerId,
+      icon: "smart_toy",
+      iconBg: "bg-surface-2/10",
+      iconColor: "text-text-muted",
+    }
+  );
 }
 
 function formatDuration(start: string, end: string) {

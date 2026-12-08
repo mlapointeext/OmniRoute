@@ -7,8 +7,6 @@ import {
   getModelsDevPricing,
   getSyncedCapabilities,
   getSyncStatus,
-  startPeriodicSync,
-  stopPeriodicSync,
 } from "@/lib/modelsDevSync";
 
 const modelsDevActionSchema = z.object({
@@ -78,15 +76,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(result);
   }
 
-  if (action === "start") {
-    startPeriodicSync();
-    return NextResponse.json({ success: true, message: "Periodic sync started" });
-  }
-
-  if (action === "stop") {
-    stopPeriodicSync();
-    return NextResponse.json({ success: true, message: "Periodic sync stopped" });
-  }
-
-  return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+  return NextResponse.json(
+    { error: "Background catalog synchronization has been retired." },
+    { status: 410 }
+  );
 }

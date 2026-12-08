@@ -189,12 +189,17 @@ function readInstalledHooks(lockfile, lock) {
 }
 
 function main(args) {
-  if (args.length && (args.length !== 2 || args[0] !== "--installed")) {
-    throw new Error("Usage: node scripts/check/check-install-scripts.mjs [--installed <lockfile>]");
+  const [mode, installedLockfile] = args;
+  const contextOnly = mode === "--installed-in-context";
+  if (args.length && (args.length !== 2 || (!contextOnly && mode !== "--installed"))) {
+    throw new Error(
+      "Usage: node scripts/check/check-install-scripts.mjs [--installed|--installed-in-context <lockfile>]"
+    );
   }
-  const files = trackedLockfiles();
+  // Docker source contexts omit Git metadata. Audit the installed lockfile
+  // explicitly named by the packaging stage and require its reviewed policy.
+  const files = contextOnly ? new Set([installedLockfile]) : trackedLockfiles();
   if (!files.size) throw new Error("No tracked npm package-lock.json files found");
-  const installedLockfile = args[1];
   if (installedLockfile && !files.has(installedLockfile)) {
     throw new Error(`${installedLockfile}: expected a tracked npm lockfile`);
   }
@@ -202,9 +207,13 @@ function main(args) {
   if (policy?.schemaVersion !== 1 || !isRecord(policy.lockfiles)) {
     throw new Error(`${POLICY_PATH}: invalid policy schema`);
   }
+  if (contextOnly && !Object.hasOwn(policy.lockfiles, installedLockfile)) {
+    throw new Error(`${installedLockfile}: expected a reviewed npm lockfile`);
+  }
 
   const errors = [];
   for (const [file, decisions] of Object.entries(policy.lockfiles)) {
+    if (contextOnly && file !== installedLockfile) continue;
     if (!Array.isArray(decisions)) throw new Error(`${file}: expected a list of policy decisions`);
     if (!files.has(file)) {
       for (const decision of decisions) {

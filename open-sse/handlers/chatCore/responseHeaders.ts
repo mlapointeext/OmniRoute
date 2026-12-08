@@ -1,4 +1,5 @@
 import { inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
+import { inheritNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import { inheritCodexResponseFence } from "../../services/codexAccount/fences.ts";
 import {
   attachOmniRouteMetaHeaders,
@@ -384,15 +385,18 @@ export function materializeDeduplicatedExecutionResult<T extends Record<string, 
 
   return {
     ...result,
-    response: inheritCodexResponseFence(
+    response: inheritNoReplayResponse(
       result.response as Response,
-      inheritEmptyTurnPolicy(
+      inheritCodexResponseFence(
         result.response as Response,
-        new Response(snapshot.payload, {
-          status: snapshot.status,
-          statusText: snapshot.statusText,
-          headers: snapshot.headers,
-        })
+        inheritEmptyTurnPolicy(
+          result.response as Response,
+          new Response(snapshot.payload, {
+            status: snapshot.status,
+            statusText: snapshot.statusText,
+            headers: snapshot.headers,
+          })
+        )
       )
     ),
   } as T;

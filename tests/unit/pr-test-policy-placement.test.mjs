@@ -334,18 +334,7 @@ test("still rejects misplaced tests alongside exempt generated CLI translations"
   assert.ok(result.report.includes(`${generatedCatalogReport} \`${derivedRefreshHead}\`: 2`));
 });
 
-test("keeps the PR test policy branch aligned with the nightly derived refresh workflow", () => {
-  const workflow = readFileSync(
-    new URL("../../.github/workflows/nightly-derived-refresh.yml", import.meta.url),
-    "utf8"
-  );
-  const workflowBranch = workflow.match(/^[ \t]+REFRESH_BRANCH:[ \t]+([^ \t\r\n]+)[ \t]*$/m)?.[1];
-  const policyBranch = readFileSync(policy, "utf8").match(
-    /^const DERIVED_REFRESH_BRANCH = "([^"]+)";$/m
-  )?.[1];
-  assert.ok(workflowBranch, "nightly-derived-refresh.yml must declare REFRESH_BRANCH");
-  assert.equal(policyBranch, workflowBranch);
-});
+
 
 test("a valid test does not hide another newly misplaced test", (t) => {
   const f = fixture(t);

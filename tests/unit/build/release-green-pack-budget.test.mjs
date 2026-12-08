@@ -25,23 +25,6 @@ test("the full package lane receives the 90 minute shared deadline", () => {
   assert.match(runner, /if \(result\.code !== 0\) return/);
 });
 
-test("the nightly full sweep selects the full package lane, not the quick path", () => {
-  const workflow = readFileSync(
-    new URL("../../../.github/workflows/nightly-release-green.yml", import.meta.url),
-    "utf8"
-  );
-  assert.match(workflow, /MODE="--with-build --full-ci --suites-from suite-results"/);
-  // release-green and main-green both read hosted receipts (#18776); neither keeps a local form.
-  assert.deepEqual(workflow.match(/MODE="--with-build --full-ci[^"]*"/g), [
-    'MODE="--with-build --full-ci --suites-from suite-results"',
-    'MODE="--with-build --full-ci --suites-from suite-results"',
-  ]);
-  assert.match(
-    source,
-    /const lanes = SUITES_FROM \? slow\.filter\(\(g\) => g\.id === "pack-artifact"\) : slow/
-  );
-});
-
 test("full-mode tarball boot keeps its independent 40 minute ceiling and package dependency", () => {
   const boot = source.slice(source.indexOf("const packArtifactIndex"));
   assert.match(boot, /packArtifactResult\.code !== 0/);

@@ -21,14 +21,16 @@ import {
   isNextIntlExtractorDynamicImportWarning,
 } from "./scripts/build/knownBuildWarnings.mjs";
 
+process.env.NEXT_TELEMETRY_DISABLED = "1";
+
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
 const LOCALE_MESSAGES_JSON = /[\\/]src[\\/]i18n[\\/]messages[\\/][^\\/]+\.json$/;
 const distDir = process.env.NEXT_DIST_DIR || ".build/next";
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 const scriptSrc =
   process.env.NODE_ENV === "development"
-    ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://static.cloudflareinsights.com"
-    : "script-src 'self' 'unsafe-inline' blob: https://static.cloudflareinsights.com";
+    ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:"
+    : "script-src 'self' 'unsafe-inline' blob:";
 const contentSecurityPolicy = [
   "default-src 'self'",
   "base-uri 'self'",
@@ -36,8 +38,8 @@ const contentSecurityPolicy = [
   "frame-ancestors 'none'",
   "form-action 'self'",
   scriptSrc,
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com data:",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob:",
   // `ws:` is permitted scheme-wide (mirroring the bare `wss:` already allowed) so the
@@ -257,6 +259,7 @@ const nextConfig = {
   },
   outputFileTracingRoot: projectRoot,
   outputFileTracingIncludes: {
+    "/dashboard/changelog": ["./CHANGELOG.md"],
     // Migration SQL and compression rule/filter JSON files are read via fs at
     // runtime and are NOT always auto-traced by webpack/turbopack.
     "/*": [
@@ -566,6 +569,12 @@ const nextConfig = {
 
   async redirects() {
     return [
+      // Retired Radar bookmarks land on the bundled free-provider catalog.
+      {
+        source: "/dashboard/radar/:path*",
+        destination: "/dashboard/free-tiers",
+        permanent: false,
+      },
       // Dashboard routes
       {
         source: "/dashboard/skills",

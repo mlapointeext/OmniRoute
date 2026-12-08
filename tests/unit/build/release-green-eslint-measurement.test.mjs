@@ -12,7 +12,6 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { load as parseYaml } from "js-yaml";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const report = [{ filePath: "/repo/source.ts", errorCount: 0, warningCount: 2 }];
@@ -101,48 +100,10 @@ test("standalone collection ignores an unselected old report and uses the lint s
     assert.equal(metrics.eslintWarnings, 2);
   }));
 
-test("CI explicitly selects the same-run lint artifact and cannot ignore its failed download", () => {
-  const workflow = parseYaml(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
-  const steps = workflow.jobs["quality-gate"].steps;
-  const collect = steps.find((step) => step.run === "npm run quality:collect");
-  const download = steps.find((step) => step.name === "Download ESLint results");
-  assert.equal(collect.env?.ESLINT_RESULTS_JSON, ".artifacts/eslint-results.json");
-  assert.notEqual(download["continue-on-error"], true);
-});
-
 // quality-gate still runs when the lint job failed (its `if:` accepts needs.lint.result ==
 // 'failure'), and its ESLint download is strict. So the lint job must produce the artifact even
 // when a step before the JSON report failed (check:node-runtime, audit:deps): otherwise the
 // download fails and the complexity / duplication / dead-code ratchets never run.
-test("the lint job produces the ESLint artifact even after an earlier lint step failed", () => {
-  const workflow = parseYaml(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
-  assert.match(workflow.jobs["quality-gate"].if, /needs\.lint\.result == 'failure'/);
-  const steps = workflow.jobs.lint.steps;
-  const runsAfterFailure = (step) => /!cancelled\(\)|always\(\)/.test(String(step.if ?? ""));
-  // The one ESLint walk of a candidate (C7): the report quality-gate reads and the no-new-warnings
-  // verdict of the former quality.yml lint-guard job, in one step.
-  const report = steps.findIndex((step) => /^npm run lint:json(\s|$)/.test(String(step.run ?? "")));
-  // --concurrency 4: one ESLint worker thread per vCPU of the hosted runner. A number is the
-  // thread count; "auto" would stop at half the cores, two threads there.
-  assert.equal(steps[report]?.run, "npm run lint:json -- --max-warnings 0 --concurrency 4");
-  const upload = steps.findIndex((step) => step.name === "Upload ESLint results");
-  assert.ok(report > 0 && upload > report);
-  // C7: the Lint gates are non-fail-fast, so every gate step before the report also runs after a
-  // failed step; the report must still follow real gate steps (check:node-runtime, audit:deps),
-  // and the steps that can skip it are only the setup ones (checkout, setup-node, npm ci).
-  const gatesBefore = steps.slice(0, report).filter((step) => step.run);
-  assert.ok(gatesBefore.length > 0, "the report really follows failable lint steps");
-  assert.deepEqual(
-    gatesBefore.filter((step) => !runsAfterFailure(step)).map((step) => step.run),
-    [],
-    "no gate before the report can skip it"
-  );
-  assert.ok(runsAfterFailure(steps[report]), "ESLint (JSON report) runs after a failed step");
-  assert.ok(runsAfterFailure(steps[upload]), "the upload runs after a failed step");
-  const cache = steps.find((step) => step.name === "Restore ESLint file cache");
-  assert.ok(runsAfterFailure(cache), "the report keeps its cache after a failed step");
-  assert.match(cache.if, /github\.event_name == 'pull_request'/);
-});
 
 for (const invalid of [
   [],

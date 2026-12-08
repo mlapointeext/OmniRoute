@@ -187,23 +187,7 @@ export async function warmModelCatalogCache(): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
     console.warn("[STARTUP] Model catalog warmup failed (non-fatal):", msg);
   }
-  try {
-    const [{ getProviderConnections }, { getOpenRouterCatalog }] = await Promise.all([
-      import("@/lib/db/providers"),
-      import("@/lib/catalog/openrouterCatalog"),
-    ]);
-    const openrouterConnections = await getProviderConnections({
-      provider: "openrouter",
-      isActive: true,
-    });
-    if (openrouterConnections.length > 0) {
-      await getOpenRouterCatalog();
-      console.log("[STARTUP] OpenRouter model catalog cache warmed");
-    }
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn("[STARTUP] OpenRouter catalog warmup failed (non-fatal):", msg);
-  }
+
 }
 
 /**
@@ -389,80 +373,6 @@ export const OPTIONAL_BOOT_SUBSYSTEMS: ReadonlyArray<OptionalBootSubsystem> = [
         .catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           console.warn("[STARTUP] Conductor bridge failed to start (non-fatal):", msg);
-        }),
-  },
-  // Arena ELO sync: model intelligence from the Arena AI leaderboard, powering the
-  // Free Provider Rankings page. On by default; non-blocking, never fatal.
-  {
-    name: "arena-elo-sync",
-    start: () =>
-      import("@/lib/arenaEloSync")
-        .then(async (m) => {
-          const started = await m.initArenaEloSync();
-          if (started) console.log("[STARTUP] Arena ELO sync initialized");
-        })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn("[STARTUP] Arena ELO sync failed to start (non-fatal):", msg);
-        }),
-  },
-  // Radar daily feed sync: only arms itself when RADAR_ENABLED AND the user
-  // opt-in are already on (flag-off boot stays timer-free — Radar inertia
-  // contract). Non-blocking, never fatal.
-  {
-    name: "radar-sync",
-    start: () =>
-      import("@/lib/radar/scheduler")
-        .then((m) => {
-          const started = m.initRadarSyncScheduler();
-          if (started) console.log("[STARTUP] Radar sync scheduler initialized");
-        })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn("[STARTUP] Radar sync scheduler failed to start (non-fatal):", msg);
-        }),
-  },
-  // Pricing sync: opt-in external pricing data (self-gated by PRICING_SYNC_ENABLED inside
-  // initPricingSync). Non-blocking, never fatal.
-  {
-    name: "pricing-sync",
-    start: () =>
-      import("@/lib/pricingSync")
-        .then((m) => m.initPricingSync())
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn("[STARTUP] Pricing sync failed to start (non-fatal):", msg);
-        }),
-  },
-  // OpenRouter provider stats sync: provider directory + popularity enrichment
-  // for the dashboard Providers page. On by default; opt out with
-  // OPENROUTER_PROVIDER_STATS_ENABLED=false. Non-blocking, never fatal.
-  {
-    name: "openrouter-provider-stats",
-    start: () =>
-      import("@/lib/catalog/openrouterProviderStats")
-        .then((m) => {
-          const started = m.initOpenRouterProviderStatsSync();
-          if (started) console.log("[STARTUP] OpenRouter provider stats sync initialized");
-        })
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(
-            "[STARTUP] OpenRouter provider stats sync failed to start (non-fatal):",
-            msg
-          );
-        }),
-  },
-  // models.dev capability sync: opt-in via Settings > AI (self-gated by
-  // settings.modelsDevSyncEnabled inside initModelsDevSync). Non-blocking, never fatal.
-  {
-    name: "models-dev-sync",
-    start: () =>
-      import("@/lib/modelsDevSync")
-        .then((m) => m.initModelsDevSync())
-        .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn("[STARTUP] models.dev sync failed to start (non-fatal):", msg);
         }),
   },
   // OpenCode free-tier Bun relay: self-gated on OPENCODE_FREE_TIER_RELAY_URL. Non-blocking,
@@ -696,12 +606,6 @@ export async function registerNodejs(): Promise<void> {
   // Proxy health scheduler (auto-removes dead proxies on interval)
   await import("@/lib/proxyHealth/scheduler");
 
-  // Free-proxy auto-sync scheduler (re-fetches free-proxy sources on interval, #7079).
-  // Optional: skipped in headless mode (src/lib/system/headless.ts).
-  if (!skipInHeadless("free-proxy-sync")) {
-    await import("@/lib/freeProxyProviders/scheduler");
-  }
-
   initGracefulShutdown();
   initApiBridgeServer();
   startSpendBatchWriter();
@@ -834,15 +738,7 @@ export async function registerNodejs(): Promise<void> {
       console.log(
         `[STARTUP] Migrated Codex connection defaults for ${migration.updatedConnectionIds.length} connection(s)`
       );
-      if (settings.cloudEnabled === true) {
-        const [{ syncToCloud }, { getConsistentMachineId }] = await Promise.all([
-          import("@/lib/cloudSync"),
-          import("@/shared/utils/machineId"),
-        ]);
-        const machineId = await getConsistentMachineId();
-        await syncToCloud(machineId);
-        console.log("[STARTUP] Synced migrated Codex connection defaults to cloud");
-      }
+
     }
 
     startRuntimeConfigHotReload();
@@ -927,7 +823,7 @@ export async function registerNodejs(): Promise<void> {
   }
 
   if (!isBackgroundServicesDisabled()) {
-    // Warm the catalog base shared by API keys and the OpenRouter disk cache.
+    // Warm the local catalog base shared by API keys.
     // Fire-and-forget, non-fatal.
     void warmModelCatalogCache();
 

@@ -17,12 +17,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-let updateNotifier = null;
-try {
-  updateNotifier = (await import("update-notifier")).default;
-} catch {
-  // update-notifier is optional in pruned standalone environments
-}
 import { isNativeBinaryCompatible } from "../scripts/build/native-binary-compat.mjs";
 import { getNodeRuntimeSupport, getNodeRuntimeWarning } from "./nodeRuntimeSupport.mjs";
 import { getDefaultDataDir } from "./cli/data-dir.mjs";
@@ -48,6 +42,8 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const ROOT = join(__dirname, "..");
+
+process.env.NEXT_TELEMETRY_DISABLED = "1";
 
 // Fast-path a bare `--version`/`-V` query BEFORE the tsx/esm registration, the
 // polyfill import, env-file loading, or Commander's command registration (~70
@@ -370,39 +366,6 @@ if (shouldProvisionStorageKey(process.argv)) {
     setLocale(chosen);
   }
 }
-
-// Register update notifier — checks npm once per 24h, notifies on exit via stderr.
-const _pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const _notifier = updateNotifier
-  ? updateNotifier({ pkg: _pkg, updateCheckInterval: 1000 * 60 * 60 * 24 })
-  : null;
-process.on("exit", () => {
-  if (!_notifier || !_notifier.update) return;
-  if (process.env.OMNIROUTE_NO_UPDATE_NOTIFIER) return;
-  if (process.env.CI) return;
-  if (process.argv.includes("--quiet") || process.argv.includes("-q")) return;
-  const outputIdx = process.argv.indexOf("--output");
-  const outputVal = outputIdx >= 0 ? process.argv[outputIdx + 1] : null;
-  if (outputVal === "json" || outputVal === "jsonl" || outputVal === "csv") return;
-  if (
-    process.argv.some(
-      (a) =>
-        a.startsWith("--output=json") ||
-        a.startsWith("--output=jsonl") ||
-        a.startsWith("--output=csv")
-    )
-  )
-    return;
-  if (_notifier.update) {
-    _notifier.notify({
-      defer: false,
-      isGlobal: true,
-      message:
-        `Update available: ${_notifier.update.current} → ${_notifier.update.latest}\n` +
-        "Run `npm install -g omniroute` or `omniroute update --apply`",
-    });
-  }
-});
 
 if (process.argv.includes("--mcp")) {
   try {

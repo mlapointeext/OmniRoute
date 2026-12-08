@@ -1,18 +1,6 @@
-// Regression test for #6570 — POST /api/keys hung 20-90s+ on a fresh install.
-//
-// Root cause: `cloudEnabled` defaults to `true` (src/lib/db/settings.ts) for any
-// install that has never persisted a settings row (i.e. a fresh install). The
-// POST /api/keys handler unconditionally `await`ed `syncKeysToCloudIfEnabled()`
-// after creating the key, which — when cloud sync is enabled — calls
-// `syncToCloud()` and performs a real outbound `fetch()` to `CLOUD_URL`. On a
-// fresh/offline install (or any environment where the Cloud endpoint is slow or
-// unreachable), that fetch call blocks the HTTP response until it resolves or
-// times out, unlike sibling routes such as `POST /api/keys/:id/regenerate` and
-// `GET /api/combos`, which never touch this cloud-sync side effect at all.
-//
-// This test stubs `globalThis.fetch` to hang forever (never settles) and
-// asserts the route still responds promptly — i.e. the handler must not await
-// the cloud-sync side effect in the request path.
+// Regression for #6570. Key creation is local even when a saved Cloud Sync
+// preference and unreachable legacy cloud URL remain on disk.
+import { randomBytes } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,7 +10,7 @@ import { makeManagementSessionRequest } from "../helpers/managementSession.ts";
 
 const TEST_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omniroute-api-keys-nohang-6570-"));
 process.env.DATA_DIR = TEST_DATA_DIR;
-process.env.API_KEY_SECRET = "test-api-key-secret-6570";
+process.env.API_KEY_SECRET = randomBytes(32).toString("hex");
 process.env.CLOUD_URL = "http://cloud.example";
 
 const core = await import("../../src/lib/db/core.ts");
@@ -54,15 +42,15 @@ test.after(async () => {
   core.resetDbInstance();
 });
 
-test("POST /api/keys responds promptly even when the Cloud-sync fetch hangs forever (#6570)", async () => {
+test("POST /api/keys creates a local key without forwarding it to legacy Cloud Sync", async () => {
   await enableManagementAuth();
-  // Exercise the opt-in path: a fresh install now leaves cloud sync disabled.
+  // A saved opt-in from an older install must remain inert.
   await localDb.updateSettings({ cloudEnabled: true });
   const settings = await localDb.getSettings();
   assert.equal(settings.cloudEnabled, true, "this fixture explicitly enables cloud sync");
 
   const originalFetch = globalThis.fetch;
-  // Simulate a slow/unreachable Cloud endpoint: a fetch() that never settles.
+  // Count even a fire-and-forget attempt to reach the retired service.
   let fetchWasCalled = false;
   globalThis.fetch = (() => {
     fetchWasCalled = true;
@@ -94,12 +82,8 @@ test("POST /api/keys responds promptly even when the Cloud-sync fetch hangs fore
       `expected POST /api/keys to resolve well under 2s even with a hung Cloud fetch, took ${elapsedMs}ms`
     );
 
-    // The cloud-sync side effect is fire-and-forget: give the still-pending
-    // background task a chance to start (it never resolves, by design) before
-    // asserting it was actually invoked — this proves the fix didn't just
-    // remove the sync call outright.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.ok(fetchWasCalled, "expected the stubbed Cloud-sync fetch to have been invoked");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fetchWasCalled, false, "key creation attempted outbound fetch");
   } finally {
     globalThis.fetch = originalFetch;
   }

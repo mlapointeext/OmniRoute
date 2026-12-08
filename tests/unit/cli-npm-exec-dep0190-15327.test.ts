@@ -141,7 +141,7 @@ test("#15327 npmExecInvocation still accepts the literal shapes the CLI spawns",
   }
 });
 
-test("#15327 the CLI's npm calls all resolve through npmExecInvocation", () => {
+test("#15327 the retained npm lookup uses npmExecInvocation", () => {
   const src = fs.readFileSync(
     new URL("../../bin/cli/commands/update.mjs", import.meta.url),
     "utf8"
@@ -156,7 +156,7 @@ test("#15327 the CLI's npm calls all resolve through npmExecInvocation", () => {
 
   const binCalls = src.match(/npmBin\(/g) || [];
   const invocationCalls = src.match(/npmExecInvocation\(/g) || [];
-  assert.ok(binCalls.length >= 2, "both the version and changelog lookups must be covered");
+  assert.equal(binCalls.length, 1, "the retained version helper is the only npm lookup");
   assert.equal(
     binCalls.length,
     invocationCalls.length,

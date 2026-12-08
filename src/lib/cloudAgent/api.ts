@@ -3,6 +3,7 @@ import { getProviderConnections } from "@/lib/db/providers";
 import { resolveAllowedOrigin, getCorsStatus } from "@/server/cors/origins";
 import type { AgentCredentials } from "./baseAgent.ts";
 import type { CloudAgentTaskRow } from "./db.ts";
+import { getOpencodeTaskCredentials, OPENCODE_TASK_PROVIDER } from "./agents/opencodeV2";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -67,11 +68,12 @@ export function serializeCloudAgentTask(task: CloudAgentTaskRow) {
   return {
     id: task.id,
     providerId: task.provider_id,
-    externalId: task.external_id,
+    externalId: task.provider_id === OPENCODE_TASK_PROVIDER ? null : task.external_id,
     status: task.status,
     prompt: task.prompt,
     source: parseJson<JsonRecord>(task.source, {}),
-    options: parseJson<JsonRecord>(task.options, {}),
+    options:
+      task.provider_id === OPENCODE_TASK_PROVIDER ? {} : parseJson<JsonRecord>(task.options, {}),
     result: task.result ? parseJson<JsonRecord>(task.result, {}) : null,
     activities: parseJson<JsonRecord[]>(task.activities, []),
     error: task.error,
@@ -93,6 +95,7 @@ function getConnectionToken(connection: JsonRecord): string | null {
 export async function getCloudAgentCredentials(
   providerId: string
 ): Promise<AgentCredentials | null> {
+  if (providerId === OPENCODE_TASK_PROVIDER) return getOpencodeTaskCredentials();
   const connections = (await getProviderConnections({
     provider: providerId,
     isActive: true,

@@ -9,12 +9,9 @@
 // Real git throughout: a bare "origin" (helpers/git-sandbox.mjs) and a checkout made the way
 // actions/checkout makes one for a push (init, fetch --depth=1 of the pushed SHA, checkout -B).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { load } from "js-yaml";
 import { MAX_STEPS, main } from "../../../../scripts/merge-queue/candidate-base.mjs";
 import {
   baseCheckRef,
@@ -25,9 +22,6 @@ import {
 import { createSandbox, inheritedGitEnvCleared } from "./helpers/git-sandbox.mjs";
 
 const BASE = "release/v1.0.0";
-const ROOT = new URL("../../../../", import.meta.url);
-const loadWorkflow = (name) =>
-  load(readFileSync(new URL(`.github/workflows/${name}`, ROOT), "utf8"));
 
 function sandboxFor(t) {
   const sandbox = createSandbox({ base: BASE });
@@ -551,162 +545,3 @@ test("complete repository: same answers as before, and never a fetch", (t) => {
   );
   assert.deepEqual(bad.fetches, []);
 });
-
-// ───────────────────────────── the workflow steps, on a shallow checkout ─────────────────────────────
-
-const FETCH_BASE = "Fetch the comparison base commit";
-const stepOf = (workflow, find) => {
-  const step = loadWorkflow(workflow).jobs.changes.steps.find(find);
-  assert.ok(step, `${workflow}: changes step`);
-  return step;
-};
-
-/**
- * Runs a step's `run:` the way the runner does (bash -eo pipefail), real git, a no-op `node`.
- * `sleep` records its argument instead of waiting (`sleeps`), and after `originBackAfter` calls it
- * points origin at the real repository again: a fetch that fails, then works.
- */
-function runStep(sandbox, step, { cwd, env, originBackAfter = 0 }) {
-  const bin = join(sandbox.root, "fake-bin");
-  mkdirSync(bin, { recursive: true });
-  const sleepLog = join(sandbox.root, "sleep-log");
-  writeFileSync(sleepLog, "");
-  const fakes = {
-    node: "exit 0",
-    sleep: [
-      'printf "%s\\n" "$1" >> "$FAKE_SLEEP_LOG"',
-      'if [ "$(wc -l < "$FAKE_SLEEP_LOG")" -eq "$FAKE_ORIGIN_BACK_AFTER" ]; then',
-      '  git remote set-url origin "$FAKE_ORIGIN_URL"',
-      "fi",
-    ].join("\n"),
-  };
-  for (const [name, body] of Object.entries(fakes)) {
-    writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
-    chmodSync(join(bin, name), 0o755);
-  }
-  const script = join(sandbox.root, "step.sh");
-  writeFileSync(script, step.run);
-  const output = join(sandbox.root, "github-output");
-  writeFileSync(output, "");
-  const inherited = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) => !key.startsWith("GIT_") && !key.startsWith("GITHUB_")
-    )
-  );
-  const res = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", script], {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...inherited,
-      ...sandbox.isolationEnv,
-      PATH: `${bin}:${process.env.PATH}`,
-      GITHUB_OUTPUT: output,
-      FAKE_SLEEP_LOG: sleepLog,
-      FAKE_ORIGIN_BACK_AFTER: String(originBackAfter),
-      FAKE_ORIGIN_URL: pathToFileURL(sandbox.originDir).href,
-      ...env,
-    },
-  });
-  const sleeps = readFileSync(sleepLog, "utf8").split("\n").filter(Boolean);
-  return { code: res.status, stdout: res.stdout, stderr: res.stderr, sleeps };
-}
-
-/** A pull request as the runner sees it: only its merge commit, shallow. */
-function pullRequestCheckout(sandbox, name) {
-  const base = sandbox.advanceBase({ "base-only.txt": "base moved\n" });
-  const head = sandbox.publishPr(7, { "src/feature.ts": "export {};\n" }, { from: base });
-  sandbox.work(["checkout", "--quiet", "--detach", base]);
-  sandbox.work(["merge", "--quiet", "--no-ff", "-m", "Merge 7 into base", head]);
-  const merge = sandbox.work(["rev-parse", "HEAD"]).stdout;
-  sandbox.work(["push", "--quiet", "origin", `${merge}:refs/pull/7/merge`]);
-  const dir = sandbox.newDir(name);
-  const git = sandbox.scratchGit(dir);
-  git.run(["init", "--quiet"]);
-  git.run(["remote", "add", "origin", pathToFileURL(sandbox.originDir).href]);
-  git.run(["fetch", "--no-tags", "--depth=1", "origin", `+${merge}:refs/remotes/pull/7/merge`]);
-  git.run(["checkout", "--quiet", "--force", "refs/remotes/pull/7/merge"]);
-  const has = (sha) =>
-    git.run(["cat-file", "-e", `${sha}^{commit}`], { allowFail: true }).code === 0;
-  assert.equal(has(base) || has(head), false, "neither side of the diff is in the checkout");
-  return { dir, git, base, head, has };
-}
-
-for (const workflow of ["ci.yml", "quality.yml"]) {
-  test(`${workflow}: the base commit is fetched only when it is a real, missing commit`, (t) => {
-    const sandbox = sandboxFor(t);
-    const step = stepOf(workflow, (s) => s.name === FETCH_BASE);
-    const pr = pullRequestCheckout(sandbox, "pr");
-    const gone = pathToFileURL(join(sandbox.root, "gone")).href;
-
-    // Nothing to fetch: the step leaves an empty or all-zero base to the check after it
-    // (origin is unreachable here: a fetch attempt would fail the step).
-    pr.git.run(["remote", "set-url", "origin", gone]);
-    for (const BASE_SHA of ["", "0".repeat(40), "not-a-sha", "--upload-pack=x"]) {
-      const res = runStep(sandbox, step, { cwd: pr.dir, env: { BASE_SHA } });
-      assert.equal(res.code, 0, `${JSON.stringify(BASE_SHA)}: ${res.stderr}`);
-    }
-    // A real commit that cannot be fetched fails the step (and the job), after three attempts
-    // with a short, growing wait: fail closed, but not on a transient error.
-    const unreachable = runStep(sandbox, step, { cwd: pr.dir, env: { BASE_SHA: pr.base } });
-    assert.notEqual(unreachable.code, 0);
-    assert.deepEqual(unreachable.sleeps, ["2", "5"]);
-    assert.match(unreachable.stdout, /failed after 3 attempts/);
-    assert.equal(pr.has(pr.base), false);
-
-    // Two failures, then origin answers: the third attempt fetches the commit.
-    const fetched = runStep(sandbox, step, {
-      cwd: pr.dir,
-      env: { BASE_SHA: pr.base },
-      originBackAfter: 2,
-    });
-    assert.equal(fetched.code, 0, fetched.stderr);
-    assert.deepEqual(fetched.sleeps, ["2", "5"]);
-    assert.equal(pr.has(pr.base), true);
-    assert.equal(pr.git.out(["show", `${pr.base}:base-only.txt`]), "base moved");
-
-    // Already in the checkout (a candidate, after candidate-base.mjs fetched it): no fetch.
-    pr.git.run(["remote", "set-url", "origin", gone]);
-    const present = runStep(sandbox, step, { cwd: pr.dir, env: { BASE_SHA: pr.base } });
-    assert.equal(present.code, 0, present.stderr);
-  });
-
-  test(`${workflow}: a pull request is classified from the two fetched commits`, (t) => {
-    const sandbox = sandboxFor(t);
-    const step = stepOf(workflow, (s) => s.id === "classify");
-    const pr = pullRequestCheckout(sandbox, "pr");
-    const res = runStep(sandbox, step, {
-      cwd: pr.dir,
-      env: { EVENT_NAME: "pull_request", BASE_SHA: pr.base, HEAD_SHA: pr.head },
-    });
-    assert.equal(res.code, 0, res.stderr);
-    assert.deepEqual(res.sleeps, [], "no wait when the first attempt works");
-    assert.equal(readFileSync(join(pr.dir, "changed-files.txt"), "utf8"), "src/feature.ts\n");
-    // Every other event still enables every lane without touching git.
-    pr.git.run(["remote", "set-url", "origin", pathToFileURL(join(sandbox.root, "gone")).href]);
-    const push = runStep(sandbox, step, {
-      cwd: pr.dir,
-      env: { EVENT_NAME: "push", BASE_SHA: "", HEAD_SHA: "" },
-    });
-    assert.equal(push.code, 0, push.stderr);
-    assert.match(readFileSync(join(sandbox.root, "github-output"), "utf8"), /^code=true$/m);
-  });
-
-  test(`${workflow}: the fetch of the two pull request commits is tried three times`, (t) => {
-    const sandbox = sandboxFor(t);
-    const step = stepOf(workflow, (s) => s.id === "classify");
-    const env = (pr) => ({ EVENT_NAME: "pull_request", BASE_SHA: pr.base, HEAD_SHA: pr.head });
-    const gone = pathToFileURL(join(sandbox.root, "gone")).href;
-
-    const pr = pullRequestCheckout(sandbox, "pr");
-    pr.git.run(["remote", "set-url", "origin", gone]);
-    const failed = runStep(sandbox, step, { cwd: pr.dir, env: env(pr) });
-    assert.notEqual(failed.code, 0, "no diff without the two commits");
-    assert.deepEqual(failed.sleeps, ["2", "5"], "three attempts, no fourth");
-    assert.match(failed.stdout, /failed after 3 attempts/);
-
-    const back = runStep(sandbox, step, { cwd: pr.dir, env: env(pr), originBackAfter: 2 });
-    assert.equal(back.code, 0, back.stderr);
-    assert.deepEqual(back.sleeps, ["2", "5"]);
-    assert.equal(readFileSync(join(pr.dir, "changed-files.txt"), "utf8"), "src/feature.ts\n");
-  });
-}

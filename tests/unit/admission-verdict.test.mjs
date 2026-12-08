@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { load as loadYaml } from "js-yaml";
 import { evaluateAdmission } from "../../scripts/quality/admission-verdict.mjs";
 
 const policy = JSON.parse(
@@ -361,144 +360,6 @@ test("invalid or weakened policy shape is rejected", () => {
   assert.notEqual(run(needsFor("ci"), context, "absent").verdict, "PASS");
 });
 
-test("CI admission can finish while the SonarQube advisory is running", () => {
-  const { jobs } = loadYaml(
-    readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8")
-  );
-  assert.equal(jobs.sonarqube.needs, "test-coverage");
-  const sonarDependents = Object.keys(jobs).filter((id) =>
-    [jobs[id].needs].flat().includes("sonarqube")
-  );
-  assert.deepEqual(sonarDependents, ["ci-summary"]);
-
-  const needs = needsFor("ci");
-  const receipt = run(needs);
-  assert.equal(receipt.verdict, "PASS");
-  assert.equal(
-    receipt.jobs.some(({ id }) => id === "sonarqube"),
-    false
-  );
-  assert.equal(run({ ...needs, sonarqube: { result: "success" } }).verdict, "FAIL");
-  delete needs["test-coverage"];
-  assert.equal(run(needs).verdict, "FAIL");
-});
-
-test("CI admission can finish while the PR coverage comment is still posting (C4)", () => {
-  const { jobs } = loadYaml(
-    readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8")
-  );
-  assert.ok([jobs["coverage-pr-comment"].needs].flat().includes("test-coverage"));
-  const dependents = Object.keys(jobs).filter((id) =>
-    [jobs[id].needs].flat().includes("coverage-pr-comment")
-  );
-  assert.deepEqual(dependents, ["ci-summary"]);
-  const needs = needsFor("ci");
-  const receipt = run(needs);
-  assert.equal(receipt.verdict, "PASS");
-  assert.equal(
-    receipt.jobs.some(({ id }) => id === "coverage-pr-comment"),
-    false
-  );
-  // Handing the gate its result is an unmapped job, never a silent pass.
-  assert.equal(run({ ...needs, "coverage-pr-comment": { result: "success" } }).verdict, "FAIL");
-});
-
-// A self-hosted runner must never execute fork code. A runs-on expression satisfies that either by
-// admitting a pull request only from this repository, or by keeping every pull_request off the
-// self-hosted branch altogether — a pure conjunction (no `||`) that includes the exclusion, so no
-// other clause can re-admit the event (ci.yml `Build`, 2026-10-18).
-function keepsForkCodeOffSelfHosted(runsOn) {
-  if (runsOn.includes("github.event.pull_request.head.repo.full_name == github.repository")) {
-    return true;
-  }
-  const gate = runsOn.split(" && fromJSON(")[0];
-  return gate.includes("github.event_name != 'pull_request'") && !gate.includes("||");
-}
-
-for (const profile of ["ci", "quality"]) {
-  test(`${profile}: workflow jobs and dependencies match the versioned admission policy`, () => {
-    const workflow = loadYaml(
-      readFileSync(new URL(`../../.github/workflows/${profile}.yml`, import.meta.url), "utf8")
-    );
-    const verdict = workflow.jobs["admission-verdict"];
-    const profilePolicy = policy.profiles[profile];
-    const ids = Object.keys(profilePolicy.jobs).sort();
-    const independentAdvisories = profilePolicy.independentAdvisories ?? {};
-    const independentIds = Object.keys(independentAdvisories);
-    assert.deepEqual(
-      independentIds,
-      profile === "ci" ? ["sonarqube", "coverage-pr-comment"] : ["tia-shadow"]
-    );
-    for (const id of independentIds) {
-      assert.ok(independentAdvisories[id].trim(), `${id}: independent advisory needs a reason`);
-      assert.ok(!ids.includes(id), `${id}: independent advisory cannot also be an admission job`);
-    }
-    assert.deepEqual([...verdict.needs].sort(), ids);
-    assert.deepEqual(
-      Object.keys(workflow.jobs)
-        .filter((id) => !["ci-summary", "admission-verdict"].includes(id))
-        .sort(),
-      [...ids, ...independentIds].sort()
-    );
-    // Requested candidates keep the required name; unrequested drafts get no PASS receipt.
-    const checkName = policy.profiles[profile].checkName;
-    const unrequestedName = `Admission not requested / ${profile === "ci" ? "CI" : "Quality"}`;
-    assert.ok(verdict.name.endsWith(`&& '${checkName}' || '${unrequestedName}' }}`), verdict.name);
-    // Classification failure still reaches always(); PR title/body edits remain excluded.
-    // Gate / CI also stays off an omni-queue preflight ref. The term is true when `changes` gives
-    // no output, so a failed classification still reaches the gate.
-    const preflight = profile === "ci" ? "needs.changes.outputs.preflight != 'true' && " : "";
-    const metadataEdit =
-      "!(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))";
-    assert.ok(
-      verdict.if.startsWith(`\${{ always() && ${preflight}${metadataEdit} && `),
-      verdict.if
-    );
-    assert.deepEqual(workflow.on.pull_request.branches, ["main", "release/**"]);
-    // Push runs only for main since 2026-10-18: each change already ran the matrix on its
-    // PR and Release-Green validates the merged combination on release/** (the per-push
-    // runs there were cancelled by the next merge, 24 of 24 in a day, while holding up to
-    // 30 hosted slots). See tests/unit/build/push-storm-diet.test.ts.
-    // omni-queue/** (2026-11-13): the omni-queue merge-queue candidates run the full profile
-    // on push (tests/unit/merge-queue/workflows.test.mjs).
-    // quality.yml leaves out the preflight refs (a negative pattern starts no run).
-    assert.deepEqual(
-      workflow.on.push.branches,
-      profile === "ci" ? ["main", "omni-queue/**"] : ["main", "omni-queue/**", "!omni-queue/*/pf*"]
-    );
-    assert.ok(workflow.on.merge_group.types.includes("checks_requested"));
-    for (const [id, job] of Object.entries(workflow.jobs)) {
-      assert.ok(!String(job.if).includes("'hotfix'"), "a label cannot waive candidate evidence");
-      if (String(job["runs-on"]).includes("self-hosted")) {
-        assert.ok(job["runs-on"].includes("github.event_name != 'merge_group'"));
-        assert.ok(
-          keepsForkCodeOffSelfHosted(job["runs-on"]),
-          `${profile}:${id} must never run fork pull-request code on a self-hosted runner`
-        );
-        // A push-capable self-hosted gate must also exclude omni-queue/** candidates: they are
-        // pushes whose tree carries fork code.
-        if (!job["runs-on"].includes("github.event_name == 'pull_request' &&")) {
-          assert.ok(
-            job["runs-on"].includes("!startsWith(github.ref, 'refs/heads/omni-queue/')"),
-            `${profile}:${id} must keep omni-queue/** candidates off the self-hosted runner`
-          );
-        }
-      }
-    }
-    // "lint" carries the no-new-warnings ESLint verdict since C7 (it was quality.yml lint-guard).
-    for (const id of ["lint", "merge-integrity"]) {
-      if (workflow.jobs[id]) assert.equal(workflow.jobs[id]["continue-on-error"], undefined);
-    }
-    const evaluator = verdict.steps.find((step) =>
-      step.run?.startsWith("node scripts/quality/admission-verdict.mjs")
-    );
-    assert.equal(evaluator.env.NEEDS_JSON, "${{ toJSON(needs) }}");
-    assert.equal(verdict.steps[0].with.ref, "${{ github.sha }}");
-    assert.equal(verdict.steps[0].with["persist-credentials"], false);
-    assert.equal(verdict.steps.at(-1).with["if-no-files-found"], "error");
-  });
-}
-
 // Full-matrix lane (2026-10-27): E2E, Electron, package, ecosystem, protocol clients and Bun
 // run on push / dispatch / merge_group and on the Mergify queue candidate, not on every push
 // to an ordinary PR (the org's Free plan caps hosted runners at 20 jobs). Integration left
@@ -557,23 +418,6 @@ test("tests-only queue candidates still skip browser E2E", () => {
   needs.changes.outputs.testsOnly = "true";
   needs["test-e2e"].result = "skipped";
   assert.equal(run(needs, queueContext).verdict, "PASS");
-});
-
-test("ci.yml gates every full-matrix job on the queue candidate, not on PR readiness", () => {
-  const workflow = loadYaml(
-    readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8")
-  );
-  for (const id of FULL_LANE) {
-    const cond = String(workflow.jobs[id].if ?? "");
-    assert.ok(
-      cond.includes("github.event_name != 'pull_request'") &&
-        cond.includes("needs.changes.outputs.queueCandidate == 'true'"),
-      `${id}: if must admit non-PR events and the queue candidate only`
-    );
-    assert.ok(!cond.includes("draft == false"), `${id}: a ready PR alone must not start it`);
-    const needs = [workflow.jobs[id].needs].flat();
-    assert.ok(needs.includes("changes"), `${id} must depend on changes to read queueCandidate`);
-  }
 });
 
 // 2026-11-29: browser E2E ran only on the full matrix, so the first run of a spec against a

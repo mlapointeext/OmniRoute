@@ -1,16 +1,15 @@
 /**
  * An authorized GET /api/init must still run the init: on a headless server it
- * is the only way to start cloud-sync and the budget-reset, token-health and
- * log_export jobs. ensureCloudSyncInitialized() sets a module-level flag after
+ * starts the budget-reset, token-health and log-export jobs. Cloud sync no
+ * longer starts from this route. ensureCloudSyncInitialized() sets a module-level flag after
  * its first run, and a test cannot reset it, so this case has its own file. The
  * name sorts after api-init-require-auth.test.ts: with --test-isolation=none
  * (test:unit:fast) Node runs the files of one process in path order, so the
  * anonymous cases there run before the init has ever run. Files that sort
  * after this one still see the flag set.
  *
- * The init runs under mock timers, so the startup timeouts it arms (cloud sync
- * 30s, model sync 90s, the codex catalog check) never fire; their stop()
- * functions do not clear them. The case stops the schedulers and restores the
+ * The init runs under mock timers, so the model sync, model health and catalog
+ * startup timeouts never fire. The case stops the schedulers and restores the
  * env in its own t.after(). The second case checks the env and the schedulers,
  * and that no real timer was created from src/ between the init and the end of
  * the checks, even one that was later cleared or fired.
@@ -34,6 +33,8 @@ const core = await import("../../src/lib/db/core.ts");
 const settings = await import("../../src/lib/db/settings.ts");
 const { getJobRegistry } = await import("../../src/lib/jobRegistry/index.ts");
 const { getCloudSyncScheduler } = await import("../../src/shared/services/cloudSyncScheduler.ts");
+const { stopModelHealthCheckScheduler } =
+  await import("../../src/shared/services/modelHealthCheckScheduler.ts");
 const { stopModelSyncScheduler } = await import("../../src/shared/services/modelSyncScheduler.ts");
 // Model sync imports this without awaiting it; load it now so that import
 // settles while the case still runs under mock timers.
@@ -92,6 +93,7 @@ describe("authorized GET /api/init", () => {
     t.after(async () => {
       getJobRegistry().stopAll();
       stopModelSyncScheduler();
+      stopModelHealthCheckScheduler();
       (await getCloudSyncScheduler()).stop();
       for (const [k, v] of savedEnv) {
         if (v === undefined) delete process.env[k];
@@ -120,7 +122,11 @@ describe("authorized GET /api/init", () => {
     const registered = register.mock.calls.map((c) => (c.arguments[0] as { id: string }).id);
     assert.deepEqual(registered.sort(), ["budget_reset", "log_export", "token_health_check"]);
     assert.equal(startAll.mock.callCount(), 1);
-    assert.equal((await getCloudSyncScheduler()).isRunning(), true, "cloud sync did not start");
+    assert.equal(
+      (await getCloudSyncScheduler()).isRunning(),
+      false,
+      "cloud sync must stay stopped"
+    );
   });
 
   it("the cleanup restored the env and left nothing running", async (t) => {

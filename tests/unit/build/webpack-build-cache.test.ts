@@ -47,25 +47,45 @@ test("dev builds keep the cache Next configured", () => {
   assert.equal(runWebpackHook(true, undefined), FILESYSTEM_CACHE);
 });
 
-// Docker drops a --build-arg the stage never declares, so the opt-in has to be an
-// ARG promoted to ENV inside the builder stage, before the build step runs.
-for (const dockerfile of ["Dockerfile", "Dockerfile.bun"]) {
-  test(`${dockerfile} builder stage passes OMNIROUTE_WEBPACK_BUILD_CACHE to the build`, () => {
+// Docker inherits ARG and ENV from the named parent stage. Both node build
+// entry points must receive the opt-in before their separate build steps.
+for (const { dockerfile, stageName, parent } of [
+  { dockerfile: "Dockerfile", stageName: "builder", parent: "build-deps" },
+  { dockerfile: "Dockerfile", stageName: "desktop-builder", parent: "build-deps" },
+  { dockerfile: "Dockerfile.bun", stageName: "builder", parent: null },
+]) {
+  test(`${dockerfile} ${stageName} passes OMNIROUTE_WEBPACK_BUILD_CACHE to the build`, () => {
     const lines = fs.readFileSync(path.join(repoRoot, dockerfile), "utf-8").split("\n");
-    const start = lines.findIndex((l) => /^FROM\s+\S+\s+AS\s+builder\b/i.test(l.trim()));
-    assert.ok(start >= 0, `${dockerfile} must have a builder stage`);
-    const next = lines.slice(start + 1).findIndex((l) => /^FROM\s+/i.test(l.trim()));
-    const stage = lines.slice(start, next === -1 ? lines.length : start + 1 + next);
+    function findStage(name: string) {
+      const start = lines.findIndex(
+        (line) => line.trim().match(/^FROM\s+\S+\s+AS\s+(\S+)/i)?.[1] === name
+      );
+      assert.ok(start >= 0, `${dockerfile} must have a ${name} stage`);
+      const next = lines.findIndex((line, index) => index > start && /^FROM\s+/i.test(line.trim()));
+      return lines.slice(start, next === -1 ? undefined : next);
+    }
 
-    const argIdx = stage.findIndex((l) => /^ARG\s+OMNIROUTE_WEBPACK_BUILD_CACHE\b/.test(l.trim()));
-    const envIdx = stage.findIndex((l) =>
-      /^ENV\s+OMNIROUTE_WEBPACK_BUILD_CACHE=\$\{?OMNIROUTE_WEBPACK_BUILD_CACHE\}?$/.test(l.trim())
+    const stage = findStage(stageName);
+    if (parent) assert.match(stage[0], new RegExp(`^FROM ${parent} AS ${stageName}$`));
+    const inherited = parent ? findStage(parent) : [];
+    const scope = [...inherited, ...stage];
+    const argIdx = scope.findIndex((line) =>
+      /^ARG\s+OMNIROUTE_WEBPACK_BUILD_CACHE\b/.test(line.trim())
+    );
+    const envIdx = scope.findIndex((line) =>
+      /^ENV\s+OMNIROUTE_WEBPACK_BUILD_CACHE=\$\{?OMNIROUTE_WEBPACK_BUILD_CACHE\}?$/.test(
+        line.trim()
+      )
     );
     const buildIdx = stage.findIndex(
-      (l) => !l.trim().startsWith("#") && /\b(npm|bun) run (--quiet )?build\b/.test(l)
+      (line) => !line.trim().startsWith("#") && /\b(npm|bun) run (--quiet )?build\b/.test(line)
     );
-    assert.ok(argIdx >= 0, `${dockerfile} builder stage must declare the ARG`);
+    assert.ok(argIdx >= 0, `${dockerfile} ${stageName} must have the ARG in scope`);
     assert.ok(envIdx > argIdx, `${dockerfile} must promote the ARG to ENV`);
-    assert.ok(buildIdx > envIdx, `${dockerfile} must set the ENV before the build step`);
+    assert.ok(buildIdx >= 0, `${dockerfile} ${stageName} must run the build`);
+    assert.ok(
+      inherited.length + buildIdx > envIdx,
+      `${dockerfile} must set the ENV before the build step`
+    );
   });
 }

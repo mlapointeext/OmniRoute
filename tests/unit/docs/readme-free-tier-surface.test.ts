@@ -2,7 +2,7 @@
 //
 // The owner's 2026-12-07 README revision removed the footnotes, the real figure from the hero
 // alt text, the D50 price-check date and the standalone star invite. The budget and provider
-// images still show both figures. D49 keeps the growth sentence and D51 keeps the hero tool line.
+// images still show both figures and the hero keeps its tool line.
 // Managed counts come from the facts snapshot so the release refresh can move them.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -94,8 +94,6 @@ const GATED = Number.isFinite(code.freeGated)
 
 const PRICE_COMPARISON =
   "Other catalogs charge from US$ 19 a year to US$ 49 for lifetime access to live data.";
-const GROWTH_SENTENCE =
-  "New free offers and promotions are added every week. Watch the real number grow on the Radar.";
 
 /** Phrases no free-tier copy may carry (comparisons stay generic; no figure quoted from others). */
 export const FORBIDDEN_PUBLIC_PHRASES: RegExp[] = [
@@ -128,8 +126,10 @@ export function freeTierSections(content: string, file: "README.md" | "FREE_TIER
       // The first "## " after the anchor is the section's own title.
       if (at !== -1) out.push({ name: id, text: upToHeading(content, at, 2) });
     }
-    const radar = content.search(/\n## [^\n]*OmniRoute Radar/);
-    if (radar !== -1) out.push({ name: "radar", text: upToHeading(content, radar + 1, 1) });
+    const catalogs = content.indexOf("\n## Bundled catalogs");
+    if (catalogs !== -1) {
+      out.push({ name: "bundled-catalogs", text: upToHeading(content, catalogs + 1, 1) });
+    }
     return out;
   }
   for (const title of ["TL;DR", "Correction, November 2026", "What counts", "How we count"]) {
@@ -167,7 +167,7 @@ function assertEveryFigureClassified(text: string, where: string) {
 }
 
 test("the free-tier sections are found", () => {
-  for (const name of ["hero", "free-tokens", "radar", "ai-providers"]) {
+  for (const name of ["hero", "free-tokens", "bundled-catalogs", "ai-providers"]) {
     assert.ok(section(name).trim().length > 0, name);
   }
 });
@@ -254,10 +254,12 @@ test("any US dollar amounts in the README free-tier copy stay in the generic com
   }
 });
 
-test("the growth sentence sits in the Radar section", () => {
-  const radar = section("radar");
-  assert.ok(radar.includes(GROWTH_SENTENCE));
-  assert.ok(!/every day/i.test(radar));
+test("the README points readers to bundled catalogs and local upgrades", () => {
+  const catalogs = section("bundled-catalogs");
+  assert.match(catalogs, /free-tier and provider catalogs from this installation/i);
+  assert.match(catalogs, /install a new local release\s+artifact to update the bundled data/i);
+  assert.doesNotMatch(README, /^## .*OmniRoute Radar/m);
+  assert.doesNotMatch(README, /watch the real number grow on the Radar/i);
 });
 
 test("the top of the README keeps its tool line", () => {

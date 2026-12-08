@@ -1,19 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { load } from "js-yaml";
 import {
   packCoverageShard,
   prepareCoverageShards,
 } from "../../../scripts/ci/prepare-v8-coverage.mjs";
 
 const root = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
-const workflow = load(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
 const selector = () => import("../../../scripts/ci/select-v8-coverage.mjs");
 const candidateSha = spawnSync("git", ["rev-parse", "HEAD"], {
   cwd: root,
@@ -451,82 +448,3 @@ for (const scenario of ["empty-next-page", "count-drift", "too-many-records", "a
     assert.ok(api.calls.length <= 5, "incomplete API data must stop bounded collection");
   });
 }
-
-test("coverage downloads selected immutable IDs and keeps both required read permissions", () => {
-  const coverage = workflow.jobs["test-coverage"];
-  assert.deepEqual(coverage.permissions, { contents: "read", actions: "read" });
-  const selection = coverage.steps.find((step) => step.id === "coverage_selection");
-  const download = coverage.steps.find((step) => step.name === "Download all shard coverage");
-  assert.match(selection?.run || "", /select-v8-coverage\.mjs/);
-  assert.equal(
-    download.with["artifact-ids"],
-    "${{ steps.coverage_selection.outputs.artifact_ids }}"
-  );
-  assert.equal(download.with.pattern, undefined);
-  assert.equal(download.with["merge-multiple"], false);
-  assert.ok(coverage.steps.indexOf(selection) < coverage.steps.indexOf(download));
-});
-
-test("coverage producers and aggregator use one exact Node version across reruns", () => {
-  const versionRef = "${{ env.CI_V8_NODE_VERSION }}";
-  assert.match(workflow.env.CI_V8_NODE_VERSION, /^\d+\.\d+\.\d+$/);
-  for (const job of ["test-unit", "test-coverage"]) {
-    const setup = workflow.jobs[job].steps.find((step) =>
-      step.uses?.startsWith("actions/setup-node@")
-    );
-    assert.equal(setup?.with["node-version"], versionRef, job);
-  }
-});
-
-test("the selection receipt is produced, consumed and archived under the coverage prefix", () => {
-  const coverage = workflow.jobs["test-coverage"];
-  const selection = coverage.steps.find((step) => step.id === "coverage_selection");
-  const merge = coverage.steps.find((step) => step.name === "Merge + report + gate");
-  const upload = coverage.steps.find((step) => step.name === "Upload coverage artifacts");
-  const receiptPath = "coverage/coverage-selection.json";
-  assert.match(
-    selection?.run || "",
-    /mkdir -p coverage[\s\S]*node scripts\/ci\/select-v8-coverage\.mjs coverage\/coverage-selection\.json 16 partial/
-  );
-  assert.ok(merge.run.includes(receiptPath), "prepare must consume the archived receipt");
-  const paths = upload.with.path
-    .split(/\r?\n/)
-    .map((path) => path.trim())
-    .filter(Boolean);
-  assert.ok(paths.includes(receiptPath));
-  assert.ok(paths.includes("coverage/coverage-preparation.json"));
-  assert.match(merge.run, /> coverage\/coverage-preparation\.json/);
-  assert.ok(paths.includes("coverage/lcov.info"));
-  assert.ok(
-    paths.every((path) => dirname(path) === "coverage"),
-    "the artifact must retain its common coverage prefix"
-  );
-  const sonarDownload = workflow.jobs.sonarqube.steps.find(
-    (step) => step.with?.name === upload.with.name
-  );
-  assert.equal(sonarDownload.with.path, "coverage/", "lcov.info remains at the artifact root");
-});
-
-test("the producer initializes and packages one exclusive runtime cache around the V8 coverage collection", () => {
-  const unit = workflow.jobs["test-unit"];
-  const collect = unit.steps.find((step) => step.run?.includes("npm run test:unit:ci:shard"));
-  const pack = unit.steps.find((step) => step.name === "Package successful shard coverage");
-  assert.equal(
-    collect.env.TMPDIR,
-    "${{ runner.temp }}/v8-tsx-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}"
-  );
-  assert.equal(pack.env.TMPDIR, collect.env.TMPDIR);
-  assert.ok(
-    collect.run.indexOf("prepare-v8-coverage.mjs init-cache") <
-      collect.run.indexOf("npm run test:unit:ci:shard")
-  );
-  assert.match(
-    collect.run,
-    /init-cache "\$TMPDIR" "\$TEST_SHARD" "\$GITHUB_SHA" "\$GITHUB_RUN_ID" "\$GITHUB_RUN_ATTEMPT"/
-  );
-  assert.match(pack.run, /"\$GITHUB_WORKSPACE" "\$TMPDIR"$/);
-  assert.deepEqual(
-    unit.strategy.matrix.shard,
-    Array.from({ length: 16 }, (_, i) => i + 1)
-  );
-});

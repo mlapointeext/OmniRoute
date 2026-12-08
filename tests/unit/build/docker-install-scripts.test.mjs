@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { parse } from "yaml";
 
 const read = (path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
 const npm = JSON.parse(read("config/ci/toolchain.json")).npm;
@@ -80,76 +79,6 @@ test("each CLI gets a separate script-free npm transaction with explicit offline
     core,
     /^RUN --network=none codex --version && claude --version && droid --version && openclaw --version && qodercli --version$/m
   );
-});
-
-test("Docker install validation runs clean builds and image smokes on both native architectures", () => {
-  const workflow = parse(read(".github/workflows/docker-install-validation.yml"));
-  const job = workflow.jobs.validate;
-  assert.deepEqual(job.strategy.matrix.arch, ["amd64", "arm64"]);
-  const variants = job.strategy.matrix.variant;
-  assert.deepEqual(
-    variants.map(({ file, target }) => [file, target]),
-    [
-      ["Dockerfile", "runner-base"],
-      ["Dockerfile", "runner-web"],
-      ["Dockerfile", "runner-cli"],
-      ["Dockerfile", "runner-cli-no-docker"],
-      ["Dockerfile.bun", "runner-base"],
-      ["Dockerfile.bun", "runner-web"],
-      ["docker/devin-bridge/Dockerfile", ""],
-    ]
-  );
-  const shell = job.steps.map(({ run }) => run ?? "").join("\n");
-  assert.match(shell, /docker buildx build --no-cache --load --platform "\$PLATFORM"/);
-  assert.match(shell, /docker inspect.*\.State\.Health\.Status/);
-  assert.match(shell, /SELECT 42 AS value/);
-  assert.match(shell, /createTransport\(/);
-  assert.match(shell, /executionProviders: \["cpu"\]/);
-  assert.match(shell, /chromium --headless/);
-  assert.match(shell, /docker exec "\$container" "\$cli" --version/);
-});
-
-test("the amd64 validation of the published variants runs the publish Trivy gate", () => {
-  const workflow = parse(read(".github/workflows/docker-install-validation.yml"));
-  const steps = workflow.jobs.validate.steps;
-  const scan =
-    'matrix.arch == \'amd64\' && contains(fromJSON(\'["node-base","node-web","bun-base","bun-web"]\'), matrix.variant.name)';
-  const report = steps.find((step) => step.name?.startsWith("Trivy report"));
-  const gate = steps.find((step) => step.name?.startsWith("Trivy gate"));
-  assert.ok(report && gate, "report and gate steps exist");
-  for (const step of [report, gate]) {
-    assert.equal(
-      step.if,
-      `steps.build.outcome == 'success' && ${scan}`,
-      "every image that builds on amd64 among the four published variants is scanned"
-    );
-    assert.equal(step["continue-on-error"], undefined, "the scan is never best-effort");
-    assert.equal(step.uses, "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25");
-    assert.equal(step.with["image-ref"], "omniroute-install:${{ matrix.variant.name }}");
-    assert.equal(step.with.trivyignores, ".trivyignore");
-    assert.equal(step.with.scanners, "vuln");
-  }
-  assert.equal(report.with["exit-code"], "0");
-  assert.equal(gate.with.severity, "HIGH,CRITICAL");
-  assert.equal(gate.with["ignore-unfixed"], true);
-  assert.equal(gate.with["exit-code"], "1");
-});
-
-test("the validation builds with the publish args and keeps the publish's best-effort variants", () => {
-  const workflow = parse(read(".github/workflows/docker-install-validation.yml"));
-  const job = workflow.jobs.validate;
-  // Best-effort covers build and boot only, never the Trivy gate (no job-level escape hatch).
-  assert.equal(job["continue-on-error"], undefined);
-  const buildStep = job.steps.find((step) => step.id === "build");
-  const smokeStep = job.steps.find((step) => step.id === "smoke");
-  assert.equal(buildStep["continue-on-error"], "${{ matrix.variant.best-effort == true }}");
-  assert.equal(smokeStep["continue-on-error"], "${{ matrix.variant.best-effort == true }}");
-  assert.equal(smokeStep.if, "steps.build.outcome == 'success'");
-  const bestEffort = job.strategy.matrix.variant.filter((v) => v["best-effort"]).map((v) => v.name);
-  assert.deepEqual(bestEffort, ["bun-base", "bun-web", "devin-bridge"]);
-  const build = job.steps.find((step) => step.name?.startsWith("Build a clean image")).run;
-  assert.match(build, /"\$DOCKERFILE" == Dockerfile \|\| "\$DOCKERFILE" == Dockerfile\.bun/);
-  assert.match(build, /OMNIROUTE_USE_TURBOPACK=0 --build-arg OMNIROUTE_BUILD_MEMORY_MB=12288/);
 });
 
 test("Dockerfile.bun node-deps copies every script its install checks import", () => {

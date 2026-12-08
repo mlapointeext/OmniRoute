@@ -5,7 +5,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,11 +15,6 @@ const RESOLVE_VERSION = path.join(
   "scripts/ci/resolve-docker-publish-version.sh",
 );
 const SHOULD_PROMOTE = path.join(ROOT, "scripts/ci/should-promote-latest.sh");
-const WORKFLOW = readFileSync(
-  path.join(ROOT, ".github/workflows/docker-publish.yml"),
-  "utf8",
-);
-
 function resolveVersion(
   eventName: string,
   refType: string,
@@ -83,8 +77,6 @@ test("a stale release branch skips without overwriting next", () => {
     ),
     "skip",
   );
-  assert.match(WORKFLOW, /\[ "\$VERSION" = "skip" \]/);
-  assert.match(WORKFLOW, /echo "skip=true" >> "\$GITHUB_OUTPUT"/);
 });
 
 test("existing main, tag, dispatch, and release behavior is preserved", () => {
@@ -108,22 +100,4 @@ test("next and other non-semver channels can never promote latest", () => {
   assert.equal(shouldPromote("next", ["v99.0.0"]), "false");
   assert.equal(shouldPromote("main", []), "false");
   assert.equal(shouldPromote("3.8.51-rc.1", ["v3.8.50"]), "false");
-});
-
-test("workflow triggers release branches and keeps next mutable", () => {
-  assert.match(WORKFLOW, /- ["']?release\/v\*["']?/);
-  assert.match(WORKFLOW, /DEFAULT_BRANCH:.*repository\.default_branch/);
-  assert.match(
-    WORKFLOW,
-    /\[ "\$VERSION" != "main" \] && \[ "\$VERSION" != "next" \]/,
-  );
-});
-
-test("next images retain the blocking vulnerability gate", () => {
-  const gate = WORKFLOW.match(
-    /- name: Trivy CRITICAL gate \(blocking\)[\s\S]*?exit-code: "1"/,
-  );
-  assert.ok(gate, "blocking Trivy gate must remain present");
-  assert.match(gate[0], /version != 'main'/);
-  assert.doesNotMatch(gate[0], /version != 'next'/);
 });

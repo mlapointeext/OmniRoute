@@ -7,6 +7,7 @@
  */
 import { cloneForQuality } from "./preContentTransportFailure.ts";
 import { errorResponse } from "../../utils/error.ts";
+import { isNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import { resolveResilienceSettings } from "../../../src/lib/resilience/settings";
 import { waitForCooldownAwareRetry } from "../../../src/sse/services/cooldownAwareRetry.ts";
 import { buildContextBudgetResponse, readBudgetFailure } from "./budgetExhaustion.ts";
@@ -380,11 +381,14 @@ export async function executeRuntimeUnitCombo(args: {
         releaseRejectedQualityResponse(response, response);
         return { response: errorResponse(499, "Client disconnected"), unit };
       }
-      // #17049: a nested child combo already ended on a provider safety stop (HTTP-level or
-      // classified in-stream); the parent must not replace it with a sibling unit.
-      if (unit.kind === "combo-ref" && (await isSafetyRejection(response))) {
+      // A child can return a terminal provider dispatch or safety stop. Preserve that
+      // response through the parent instead of walking siblings or aggregating failures.
+      if (
+        unit.kind === "combo-ref" &&
+        (isNoReplayResponse(response) || (await isSafetyRejection(response)))
+      ) {
         recordComboRequest(args.combo.name, null, {
-          success: false,
+          success: response.ok,
           latencyMs: Date.now() - startTime,
           fallbackCount,
           strategy: effectiveStrategy,

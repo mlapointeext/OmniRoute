@@ -354,21 +354,6 @@ for (const [files, legacy, domains] of LEGACY_STDOUT_CASES) {
 
 // Push / dispatch events skip the classifier and enable every lane; the inline
 // `domains=` literal in both workflows must therefore be the full domain set.
-for (const wf of ["ci.yml", "quality.yml"]) {
-  test(`workflow ${wf}: changes job exposes outputs.domains and the push literal is the full set`, () => {
-    const src = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", wf), "utf8");
-    assert.match(src, /^ {6}domains: \$\{\{ steps\.classify\.outputs\.domains \}\}$/m);
-    assert.ok(
-      src.includes(`echo "domains=${CHANGE_DOMAINS.join(",")}"`),
-      `${wf} must echo the full domain list for non-PR events`
-    );
-  });
-}
-
-// ── A rename must be classified by BOTH of its paths ──
-// `git diff --name-only` detects renames by default and lists only the destination, so
-// `git mv src/lib/foo.ts docs/foo.ts` read as a docs-only change: code=false, and the PR skipped
-// build, typecheck and every test suite. --no-renames lists the deleted source path too.
 test("a file renamed from code into docs classifies as code when the diff lists both paths", () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "classify-rename-"));
   const git = (...args: string[]) => {
@@ -413,26 +398,7 @@ test("a file renamed from code into docs classifies as code when the diff lists 
   }
 });
 
-test("every workflow diff that feeds classify-pr-changes lists both paths of a rename", () => {
-  const dir = path.join(REPO_ROOT, ".github", "workflows");
-  const callers: string[] = [];
-  for (const name of fs.readdirSync(dir).sort()) {
-    const lines = fs.readFileSync(path.join(dir, name), "utf8").split("\n");
-    lines.forEach((line, index) => {
-      if (!/node scripts\/quality\/classify-pr-changes\.mjs\b/.test(line)) return;
-      callers.push(name);
-      // The list the classifier reads is written by the diff right above its call.
-      const list = /classify-pr-changes\.mjs (\S+)/.exec(line)?.[1];
-      assert.ok(list, `${name}:${index + 1} must pass the changed-file list`);
-      const diff = lines
-        .slice(0, index)
-        .findLast((candidate) => candidate.includes("git diff") && candidate.includes(`> ${list}`));
-      assert.ok(diff, `${name}:${index + 1} has no diff writing ${list}`);
-      assert.match(diff, /git diff --name-only --no-renames /, `${name}: ${diff.trim()}`);
-    });
-  }
-  assert.deepEqual(callers, ["ci.yml", "quality.yml"]);
-});
+
 
 // ── The browser E2E surface: what makes an ordinary PR run the E2E matrix itself ──
 // 2026-11-29: #21442 changed the create-key modal, its own CI skipped the E2E matrix (a
@@ -640,8 +606,3 @@ test("e2eSurface: a page renamed out of the dashboard counts by its old path", (
 
 // Only ci.yml has the E2E job. quality.yml's classify step prints the line as well (same
 // script) and exposes no output for it: its admission profile has no condition that reads it.
-test("workflow ci.yml: changes job exposes outputs.e2eSurface and the push literal is true", () => {
-  const src = fs.readFileSync(path.join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
-  assert.match(src, /^ {6}e2eSurface: \$\{\{ steps\.classify\.outputs\.e2eSurface \}\}$/m);
-  assert.ok(src.includes('echo "e2eSurface=true"'), "non-PR events run the whole matrix");
-});

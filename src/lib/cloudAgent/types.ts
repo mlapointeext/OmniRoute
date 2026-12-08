@@ -9,6 +9,12 @@ export const CLOUD_AGENT_STATUS = {
   CANCELLED: "cancelled",
 } as const;
 
+export type OpencodePromptBinding = {
+  binding: string;
+  promptId: string;
+  pendingHash?: string;
+};
+
 export type CloudAgentStatus = (typeof CLOUD_AGENT_STATUS)[keyof typeof CLOUD_AGENT_STATUS];
 
 export const CloudAgentStatusSchema = z.enum([
@@ -46,7 +52,7 @@ export interface CloudAgentActivity {
 
 export interface CloudAgentTask {
   id: string;
-  providerId: "jules" | "devin" | "codex-cloud" | "cursor-cloud";
+  providerId: "jules" | "devin" | "codex-cloud" | "cursor-cloud" | "opencode-v2";
   externalId?: string;
   status: CloudAgentStatus;
   prompt: string;
@@ -56,6 +62,8 @@ export interface CloudAgentTask {
     planApprovalRequired?: boolean;
     environment?: Record<string, string>;
   };
+  /** Private task binding for the operator-managed OpenCode endpoint. */
+  opencode?: OpencodePromptBinding;
   result?: CloudAgentResult;
   activities: CloudAgentActivity[];
   error?: string;
@@ -76,12 +84,27 @@ export const CloudAgentTaskOptionsSchema = z.object({
   environment: z.record(z.string(), z.string()).optional(),
 });
 
-export const CreateCloudAgentTaskSchema = z.object({
+const ExistingTaskSchema = z.object({
   providerId: z.enum(["jules", "devin", "codex-cloud", "cursor-cloud"]),
   prompt: z.string().min(1).max(10000),
   source: CloudAgentSourceSchema,
   options: CloudAgentTaskOptionsSchema.optional(),
 });
+
+const OpenCodeTaskSchema = z.strictObject({
+  providerId: z.literal("opencode-v2"),
+  prompt: ExistingTaskSchema.shape.prompt,
+  source: z.strictObject({
+    repoName: CloudAgentSourceSchema.shape.repoName,
+    repoUrl: CloudAgentSourceSchema.shape.repoUrl,
+  }),
+  options: z.strictObject({}).optional(),
+});
+
+export const CreateCloudAgentTaskSchema = z.discriminatedUnion("providerId", [
+  ExistingTaskSchema,
+  OpenCodeTaskSchema,
+]);
 
 export const UpdateCloudAgentTaskSchema = z.object({
   id: z.string().min(1),

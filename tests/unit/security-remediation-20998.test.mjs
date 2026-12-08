@@ -92,14 +92,6 @@ function stripJsComments(source) {
     .join("\n");
 }
 
-/** YAML source without full-line # comments. */
-function stripYamlComments(source) {
-  return source
-    .split("\n")
-    .filter((line) => !/^\s*#/.test(line))
-    .join("\n");
-}
-
 // ── 1. undici (CVE-2026-116592 / GHSA-mqg3-3v4r-cm32) ────────────────────────
 
 // OSV affected ranges: 7.30.1 (fixed 7.30.2) and 8.12.2–8.12.3 (fixed 8.12.4).
@@ -344,60 +336,6 @@ test("postinstall warm-up: the transitive runtime install is closed and exact-pi
     "the lazy runtime install must pin the exact locked version — a caret range " +
       "re-resolves from the registry outside the lockfile's integrity guarantees"
   );
-});
-
-// ── 4. CI markdownlint-cli2 must be locked and local ─────────────────────────
-
-const CI = stripYamlComments(read(".github/workflows/ci.yml"));
-
-/** Body of the docs-lint job (up to the next top-level job key). */
-function docsLintJob() {
-  const start = CI.indexOf("\n  docs-lint:");
-  assert.notEqual(start, -1, "docs-lint job not found in ci.yml");
-  const rest = CI.slice(start + 1);
-  const next = rest.slice("\n  docs-lint:".length).search(/\n  [A-Za-z0-9_-]+:\n/);
-  return next === -1 ? rest : rest.slice(0, next + "\n  docs-lint:".length);
-}
-
-test("ci: markdownlint-cli2 is no longer downloaded unpinned via npx", () => {
-  assert.doesNotMatch(
-    CI,
-    /npx\s+--yes\s+markdownlint-cli2/,
-    "`npx --yes markdownlint-cli2` runs whatever version the registry serves " +
-      "today — no lockfile, no integrity pin (#20998 finding 4)"
-  );
-});
-
-test("ci: docs-lint installs the locked tree before running the local binary", () => {
-  const job = docsLintJob();
-  const install = job.indexOf("uses: ./.github/actions/npm-ci-retry");
-  const run = job.indexOf("./node_modules/.bin/markdownlint-cli2");
-  assert.notEqual(install, -1, "docs-lint must install the lockfile-pinned tree");
-  assert.notEqual(run, -1, "docs-lint must execute ./node_modules/.bin/markdownlint-cli2");
-  assert.ok(install < run, "the locked install must precede the local binary run");
-});
-
-test("ci: the markdownlint step stays advisory", () => {
-  const job = docsLintJob();
-  const step = job.slice(job.indexOf("./node_modules/.bin/markdownlint-cli2"));
-  assert.match(
-    step.split("\n")[0],
-    /\|\| true\s*$/,
-    "docs-lint is warning-first by repo policy; pinning the tool must not make it blocking"
-  );
-});
-
-test("ci: the Vale prose lint step stays independent of npm-ci-retry failures", () => {
-  const job = docsLintJob();
-  const valeIdx = job.indexOf("- name: Vale prose lint (Microsoft style, advisory)");
-  assert.notEqual(valeIdx, -1, "Vale prose lint step must exist in docs-lint");
-  const valeStep = job.slice(valeIdx);
-  assert.match(
-    valeStep,
-    /^- name: Vale prose lint \(Microsoft style, advisory\)\n\s+if: \$\{\{ !cancelled\(\) \}\}/,
-    "Vale must carry `if: ${{ !cancelled() }}` so an npm-ci-retry failure does not skip it"
-  );
-  assert.match(valeStep, /continue-on-error: true/);
 });
 
 test("markdownlint-cli2 is an exact-pinned devDependency present in the lockfile", () => {

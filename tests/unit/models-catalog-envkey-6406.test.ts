@@ -18,7 +18,7 @@ const core = await import("../../src/lib/db/core.ts");
 const apiKeysDb = await import("../../src/lib/db/apiKeys.ts");
 const providersDb = await import("../../src/lib/db/providers.ts");
 const v1ModelsCatalog = await import("../../src/app/api/v1/models/catalog.ts");
-const { aiHordeImageCatalog } = await import("../../open-sse/services/aihordeImageCatalog.ts");
+const { aiHordeImageCatalog, parseHordeImageModels } = await import("../../open-sse/services/aihordeImageCatalog.ts");
 const HORDE_MODEL_NAME = "catalog-envkey-image-6406";
 const HORDE_MODEL_ID = `aihorde/${HORDE_MODEL_NAME}`;
 
@@ -50,12 +50,8 @@ async function seedOpenAi() {
 
 test.beforeEach(async () => {
   await resetStorage();
-  // The anonymous provider refreshes from the live Horde worker feed by default.
-  // Both authorization variants must build against the same available inventory.
-  aiHordeImageCatalog.clear();
-  aiHordeImageCatalog.setFetch(async () =>
-    Response.json([{ name: HORDE_MODEL_NAME, type: "image", count: 1 }])
-  );
+  // Both authorization variants must see the local snapshot left by explicit discovery.
+  aiHordeImageCatalog.replace(parseHordeImageModels([{ name: HORDE_MODEL_NAME, type: "image", count: 1 }]));
 });
 
 test.after(async () => {

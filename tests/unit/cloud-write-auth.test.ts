@@ -187,7 +187,7 @@ test("PUT /api/cloud/models/alias rejects valid API key without manage/admin sco
   assert.equal(aliases["fast-default"], "openai/original-model");
 });
 
-test("PUT /api/cloud/credentials/update accepts API key with manage scope", async () => {
+test("PUT /api/cloud/credentials/update is retired even for an API key with manage scope", async () => {
   await createActiveConnection();
   const key = await createKey(["manage"]);
 
@@ -195,11 +195,11 @@ test("PUT /api/cloud/credentials/update accepts API key with manage scope", asyn
   const body = await response.json();
   const connection = await readActiveConnection();
 
-  assert.equal(response.status, 200);
-  assert.equal(body.success, true);
-  assert.equal(connection.accessToken, "new-access-secret");
-  assert.equal(connection.refreshToken, "new-refresh-secret");
-  assert.notEqual(connection.expiresAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(response.status, 410);
+  assert.match(body.error, /retired/i);
+  assert.equal(connection.accessToken, "old-access-token");
+  assert.equal(connection.refreshToken, "old-refresh-token");
+  assert.equal(connection.expiresAt, "2026-01-01T00:00:00.000Z");
 });
 
 test("PUT /api/cloud/models/alias accepts API key with manage scope", async () => {

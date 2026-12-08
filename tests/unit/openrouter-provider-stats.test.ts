@@ -146,7 +146,7 @@ describe("getOpenRouterProviderStats / refreshOpenRouterProviderStats (cache + T
     else process.env.OPENROUTER_PROVIDER_STATS_TTL_MS = originalTtl;
   });
 
-  it("fetches fresh data on first call and writes it to the on-disk cache", async () => {
+  it("writes to disk only after an explicit refresh", async () => {
     mockFetch(async (url: string) => {
       if (url.includes("all-providers")) {
         return jsonResponse({ data: [{ slug: "deepinfra", displayName: "DeepInfra" }] });
@@ -174,10 +174,11 @@ describe("getOpenRouterProviderStats / refreshOpenRouterProviderStats (cache + T
       throw new Error(`Unexpected URL: ${url}`);
     });
 
-    const result = await getOpenRouterProviderStats();
+    const before = await getOpenRouterProviderStats();
+    assert.deepEqual(before.data, []);
+    const result = await refreshOpenRouterProviderStats();
 
-    assert.equal(result.fromCache, false);
-    assert.equal(result.stale, false);
+    assert.equal(result.ok, true);
     assert.equal(result.data.length, 1);
     assert.equal(result.data[0].slug, "deepinfra");
     assert.equal(result.data[0].totalTokens, 15);
@@ -195,7 +196,7 @@ describe("getOpenRouterProviderStats / refreshOpenRouterProviderStats (cache + T
       return jsonResponse({ data: [] });
     });
 
-    await getOpenRouterProviderStats();
+    await refreshOpenRouterProviderStats();
     const callsAfterFirst = fetchCalls;
     const second = await getOpenRouterProviderStats();
 
@@ -211,7 +212,7 @@ describe("getOpenRouterProviderStats / refreshOpenRouterProviderStats (cache + T
       if (url.includes("catalog/models")) return jsonResponse({ data: [] });
       return jsonResponse({ data: [] });
     });
-    await getOpenRouterProviderStats();
+    await refreshOpenRouterProviderStats();
 
     mockFetch(async () => {
       throw new Error("network down");

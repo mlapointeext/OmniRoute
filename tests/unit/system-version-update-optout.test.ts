@@ -18,7 +18,6 @@ const versionCheck = await import("../../src/lib/system/versionCheck.ts");
 const core = await import("../../src/lib/db/core.ts");
 const settingsDb = await import("../../src/lib/db/settings.ts");
 const { APP_CONFIG } = await import("../../src/shared/constants/appConfig.ts");
-const { NEWS_JSON_URL } = await import("../../src/shared/utils/releaseNotes.ts");
 
 const ENV_KEY = "OMNIROUTE_NO_UPDATE_NOTIFIER";
 const STORE_ENV_KEY = "OMNIROUTE_STORE_EDITION";
@@ -134,7 +133,7 @@ test("GET /api/system/version hides the banner even when a newer version is alre
   assert.deepEqual(externalFetchCalls(), []);
 });
 
-test("GET /api/system/version still reports a newer release in the standard edition", async () => {
+test("GET /api/system/version ignores cached release data without opt-out", async () => {
   delete process.env[ENV_KEY];
   process.env[STORE_ENV_KEY] = "0";
   const newer = newerThanCurrent();
@@ -143,20 +142,20 @@ test("GET /api/system/version still reports a newer release in the standard edit
 
   const body = await getVersionBody();
 
-  assert.equal(body.latest, newer);
-  assert.equal(body.updateAvailable, true);
-  assert.equal(body.updateCheckDisabled, false);
-  assert.deepEqual(body.channels, { latest: newer });
-  assert.deepEqual(externalFetchCalls(), [NEWS_JSON_URL]);
+  assert.equal(body.latest, "unavailable");
+  assert.equal(body.updateAvailable, false);
+  assert.equal(body.updateCheckDisabled, true);
+  assert.deepEqual(body.channels, { latest: "unavailable" });
+  assert.deepEqual(externalFetchCalls(), []);
 });
 
-test("GET /api/system/version skips release lookups in the Store edition and still fetches news", async () => {
+test("GET /api/system/version skips release and news lookups in the Store edition", async () => {
   delete process.env[ENV_KEY];
   process.env[STORE_ENV_KEY] = "1";
 
   const body = await getVersionBody();
 
-  assert.deepEqual(externalFetchCalls(), [NEWS_JSON_URL]);
+  assert.deepEqual(externalFetchCalls(), []);
   assert.equal(fs.existsSync(npmMarker), false);
   assert.equal(body.current, APP_CONFIG.version);
   assert.equal(body.latest, "unavailable");
@@ -164,4 +163,16 @@ test("GET /api/system/version skips release lookups in the Store edition and sti
   assert.equal(body.updateAvailable, false);
   assert.equal(body.autoUpdateSupported, false);
   assert.deepEqual(body.channels, { latest: "unavailable" });
+});
+
+test("the retired update POST returns local install instructions without contacting npm", async () => {
+  const { POST } = await import("../../src/app/api/system/version/route.ts");
+  const { NextRequest } = await import("next/server");
+  const result = await POST(new NextRequest("http://localhost:20128/api/system/version", {
+    method: "POST",
+  }));
+  assert.equal(result.status, 410);
+  assert.match((await result.json()).error, /install.*local artifact/i);
+  assert.deepEqual(externalFetchCalls(), []);
+  assert.equal(fs.existsSync(npmMarker), false);
 });

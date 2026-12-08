@@ -87,7 +87,7 @@ RUN set -eux; \
   npm cache clean --force
 
 # ── Builder ────────────────────────────────────────────────────────────────
-FROM base AS builder
+FROM base AS build-deps
 ARG NODE_DIST_URL=
 
 # No telemetry, anywhere. Disable Next.js's anonymous build-time telemetry
@@ -194,11 +194,6 @@ ENV DASHBOARD_ALLOW_EMBED=$DASHBOARD_ALLOW_EMBED
 ARG QUOTA_WIDGET_EMBED_ORIGINS=""
 ENV QUOTA_WIDGET_EMBED_ORIGINS=$QUOTA_WIDGET_EMBED_ORIGINS
 
-# Docker containers cannot run the MITM/Agent-Bridge stack (no host DNS/cert
-# access), so keep @/mitm/manager on the graceful stub (#3390). This flag is
-# Docker-only: npm/Electron/VPS builds must bundle the REAL manager (#6344).
-ENV OMNIROUTE_MITM_STUB=1
-
 # Raise the V8 heap ceiling for the build. The webpack production optimization
 # pass needs more than V8's default ceiling (~2 GB) for a codebase this size; a
 # memory-constrained Docker build otherwise dies with "FATAL ERROR: ... JavaScript
@@ -251,6 +246,11 @@ ENV CIRCLE_NODE_TOTAL=${OMNIROUTE_BUILD_WORKERS}
 ARG OMNIROUTE_WEBPACK_BUILD_CACHE=""
 ENV OMNIROUTE_WEBPACK_BUILD_CACHE=$OMNIROUTE_WEBPACK_BUILD_CACHE
 
+FROM build-deps AS builder
+
+# Server images need the MITM/Agent-Bridge stub. Desktop builds bundle the
+# native MITM manager for their eventual host.
+ENV OMNIROUTE_MITM_STUB=1
 COPY . ./
 RUN --network=none node scripts/ci/verify-ci-install.mjs
 # The cache mount keeps .build/next/cache across builds on the same BuildKit host.
@@ -259,6 +259,29 @@ RUN --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-next-cache,targ
   mkdir -p /app/data \
   && npm run build \
   && node --input-type=module -e "import { createRequire } from 'node:module'; import { pathToFileURL } from 'node:url'; const standaloneRoot = '/app/.build/next/standalone/node_modules/'; const require = createRequire('/app/.build/next/standalone/package.json'); for (const pkg of ['@atjsh/llmlingua-2', '@huggingface/transformers', 'js-tiktoken']) { const resolved = require.resolve(pkg); if (!resolved.startsWith(standaloneRoot)) throw new Error(pkg + ' resolved outside standalone: ' + resolved); await import(pathToFileURL(resolved).href); } const onnxRuntime = require.resolve('onnxruntime-node'); if (!onnxRuntime.startsWith(standaloneRoot)) throw new Error('onnxruntime-node resolved outside standalone: ' + onnxRuntime); await import(pathToFileURL(onnxRuntime).href);"
+
+# Export only installer files. The target architecture applies to the entire
+# desktop build, including the native modules consumed by Electron.
+FROM build-deps AS desktop-builder
+ARG TARGETARCH
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends desktop-file-utils fakeroot file flatpak libarchive-tools ostree rpm ruby xz-utils \
+  && gem install fpm --version 1.18.0 --no-document \
+  && apt-get clean
+ENV USE_SYSTEM_FPM=true
+COPY electron/package.json electron/package-lock.json ./electron/
+RUN npm --prefix electron ci --ignore-scripts --no-audit --no-fund
+COPY . ./
+RUN --network=none node scripts/ci/verify-ci-install.mjs \
+  && node scripts/check/check-install-scripts.mjs --installed-in-context electron/package-lock.json
+RUN --mount=type=cache,id=omniroute-desktop-next-${TARGETARCH},target=/app/.build/next/cache,sharing=locked \
+  npm run build \
+  && node scripts/build/standaloneBundle.mjs hydrate --platform linux --arch "$(node -p 'process.arch')"
+ARG PACKAGE_FORMATS=AppImage,deb
+RUN node scripts/build/local-packages.mjs linux-in-docker "$PACKAGE_FORMATS"
+
+FROM scratch AS desktop-packages
+COPY --from=desktop-builder /artifacts/ /
 
 # ── Runtime OS (Wolfi) ─────────────────────────────────────────────────────
 # The runner stages start from Wolfi (Chainguard's open, glibc-based container distro), not

@@ -857,6 +857,7 @@ async function handleComboChatInner({
   body,
   combo,
   handleSingleModel: dispatchSingleModel,
+  latchNoReplayResponse,
   isModelAvailable,
   log,
   settings,
@@ -918,6 +919,7 @@ async function handleComboChatInner({
     : handleSingleModel;
   const handleSingleModelWithTimeout = buildTargetTimeoutRunner({
     handleSingleModel: guardedHandleSingleModel,
+    latchNoReplayResponse,
     comboTargetTimeoutMs,
     resolveTargetTimeoutMs: (target) =>
       resolveTargetTimeoutMsForTarget(

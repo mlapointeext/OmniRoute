@@ -12,7 +12,6 @@ import CodexAutoPingTab from "../components/CodexAutoPingTab";
 import BankedResetAutoApplyTab from "../components/BankedResetAutoApplyTab";
 import ClaudeFastModeTab from "../components/ClaudeFastModeTab";
 import MemorySkillsTab from "../components/MemorySkillsTab";
-import ModelsDevSyncTab from "../components/ModelsDevSyncTab";
 import UsageTokenBufferTab from "../components/UsageTokenBufferTab";
 import ModelCapabilityOverridesTab from "../components/ModelCapabilityOverridesTab";
 
@@ -35,7 +34,6 @@ export default function SettingsAiPage() {
       <ClaudeFastModeTab />
       <MemorySkillsTab />
       <ModelCapabilityOverridesTab />
-      <ModelsDevSyncTab />
     </div>
   );
 }

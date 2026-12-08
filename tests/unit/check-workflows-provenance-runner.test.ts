@@ -1,27 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 
 import {
   classifyRunsOn,
   findProvenanceOnSelfHosted,
 } from "../../scripts/check/lib/provenanceRunner.mjs";
-
-/**
- * v3.8.50, 10th publish attempt, 76 minutes in — after the tag, the GitHub
- * Release and the Docker images were already public:
- *
- *   422 Unprocessable Entity - Error verifying sigstore provenance bundle:
- *   Unsupported GitHub Actions runner environment: "self-hosted".
- *
- * `USE_VPS_RUNNER` had routed the publish job to the .113 pool on 2026-08-02;
- * no release happened between 07-30 and 08-28, so nothing surfaced it. The
- * pairing is pure text, so it must fail the workflow lint on the PR that
- * introduces it.
- */
-const ROOT = join(import.meta.dirname, "../..");
-const WORKFLOWS = join(ROOT, ".github/workflows");
 
 // The exact runs-on expression npm-publish.yml used when it broke.
 const VPS_EXPR =
@@ -129,17 +112,4 @@ test("reusable-workflow jobs (uses:) and unparseable YAML are not this rule's fi
   ].join("\n");
   assert.deepEqual(findProvenanceOnSelfHosted(reusable), []);
   assert.deepEqual(findProvenanceOnSelfHosted("jobs: [unclosed"), []);
-});
-
-test("regression guard: no workflow in this repo publishes with --provenance from a self-hosted runner", () => {
-  const files = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f));
-  assert.ok(files.length > 10, "expected the real workflow set");
-  const findings = files.flatMap((f) =>
-    findProvenanceOnSelfHosted(readFileSync(join(WORKFLOWS, f), "utf8"), f)
-  );
-  assert.deepEqual(
-    findings,
-    [],
-    `npm rejects provenance from self-hosted runners (422) — move the upload to a github-hosted job: ${JSON.stringify(findings)}`
-  );
 });

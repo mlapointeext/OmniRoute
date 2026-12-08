@@ -400,79 +400,6 @@ jobs:
   assert.equal(unitShardCountFromCi("jobs: [unclosed"), null);
 });
 
-test("unit shards: the REAL ci.yml yields its shard count and the shard script exists", async () => {
-  const fs = await import("node:fs");
-  const ci = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const shards = unitShardCountFromCi(ci);
-  assert.ok(Number.isInteger(shards) && shards >= 2, `ci.yml unit shards: ${shards}`);
-  const pkg = JSON.parse(
-    fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")
-  ) as { scripts: Record<string, string> };
-  assert.match(pkg.scripts["test:unit:ci:shard"], /--test-shard=\$TEST_SHARD/);
-  assert.match(pkg.scripts["test:unit:ci:shard"], /--test-concurrency=4/);
-});
-
-test("hosted unit jobs use the native CI budget in both observer matrices", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { load } = await import("js-yaml");
-  type Workflow = { jobs: Record<string, { "timeout-minutes": number | string }> };
-  const readWorkflow = (file: string) =>
-    load(
-      readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), "utf8")
-    ) as Workflow;
-
-  // ci.yml gives a pull request the minutes of its coverage shadow steps ("… && 42 || 35"); every
-  // other event, the observer's included, gets the number after the last "|| ".
-  const rawBudget = readWorkflow("ci.yml").jobs["test-unit"]["timeout-minutes"];
-  const unitBudget =
-    typeof rawBudget === "number"
-      ? rawBudget
-      : Number(String(rawBudget).split(" || ").pop()?.replace(" }}", ""));
-  assert.ok(Number.isInteger(unitBudget), String(rawBudget));
-  const observer = readWorkflow("nightly-release-green.yml");
-  const expected = "${{ matrix.script == 'test:unit:ci:shard' && " + unitBudget + " || 30 }}";
-  for (const job of ["suites", "main-suites"]) {
-    assert.equal(observer.jobs[job]["timeout-minutes"], expected, job);
-  }
-});
-
-test("hosted unit jobs prepare the lockfile-pinned Bun in both observer matrices", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { load } = await import("js-yaml");
-  type Step = { uses?: string; with?: Record<string, string> };
-  type Workflow = { jobs: Record<string, { steps: Step[] }> };
-  const observer = load(
-    readFileSync(
-      new URL("../../.github/workflows/nightly-release-green.yml", import.meta.url),
-      "utf8"
-    )
-  ) as Workflow;
-
-  // `npm ci --ignore-scripts` leaves node_modules/bun/bin/bun.exe as the placeholder that
-  // exits 1 with "Bun's postinstall script was not run." (docs/ops/BUILD_WARNINGS.md). The
-  // unit suite spawns that binary (tests/unit/repo-checks-isolate-datadir.test.ts runs the
-  // Bun-hosted check scripts), so a unit shard without the `ci-bun-gates` profile fails two
-  // tests on a clean runner — exactly how release/v3.8.55 went red (#21833).
-  for (const job of ["suites", "main-suites"]) {
-    const install = observer.jobs[job].steps.find((step) =>
-      String(step.uses ?? "").includes("/.github/actions/npm-ci-retry")
-    );
-    assert.ok(install, `${job}: npm-ci-retry step not found`);
-    const profile = install.with?.["install-scripts-profile"] ?? "";
-    assert.match(
-      profile,
-      /test:unit:ci:shard'?\s*&&\s*'ci-bun-gates'/,
-      `${job}: unit shards must prepare the lockfile-pinned Bun: ${profile}`
-    );
-    // The integration lane keeps its own profile; the two must not overwrite each other.
-    assert.match(
-      profile,
-      /test:integration:ci'?\s*&&\s*'opencode-integration'/,
-      `${job}: integration shards keep their opencode profile: ${profile}`
-    );
-  }
-});
-
 test("unit shards: the pool gives each running shard four cores (its --test-concurrency)", () => {
   // availableParallelism() honours the runner's cgroup cpu.max: omniroute-113-6 (CPUQuota=800%)
   // reports 8 on a 32-core box, measured 2026-10-19.
@@ -666,25 +593,6 @@ test("extractCiGates: attaches GITHUB_BASE_REF=main env to test-masking + de-dup
   assert.equal(gates.filter((g) => g.id === "lint").length, 1, "de-duplicated across jobs");
 });
 
-test("extractCiGates: the REAL ci.yml yields the base-reds that leaked in v3.8.46", async () => {
-  const fs = await import("node:fs");
-  const yaml = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const ids = new Set(extract(yaml).map((g) => g.id));
-  // The exact gates that leaked to the v3.8.46 release PR because the pre-flight
-  // never ran them — --full-ci now reproduces every one.
-  for (const g of [
-    "check:route-validation:t06",
-    // openapi-routes + docs-symbols collapsed into one FS walk (#6716).
-    "check:api-docs-refs",
-    "check:bundle-size",
-    "check:test-masking",
-    "check:file-size",
-  ]) {
-    assert.ok(ids.has(g), `real ci.yml must expose ${g} to --full-ci`);
-  }
-  assert.ok(ids.size >= 20, "the real gate set is substantial (>= 20 static gates)");
-});
-
 test("validate-release-green parses workflow YAML via the declared js-yaml dependency", async () => {
   const fs = await import("node:fs");
   const src = fs.readFileSync(
@@ -829,17 +737,6 @@ jobs:
 });
 
 // ─── Hosted suites (2026-10-20): unit/integration/vitest run as hosted jobs ──────
-
-test("hosted suites: the REAL ci.yml yields the integration shard count too", async () => {
-  const fs = await import("node:fs");
-  const ci = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const integration = shardCountFromCi(ci, "test-integration");
-  assert.ok(
-    Number.isInteger(integration) && integration >= 2,
-    `integration shards: ${integration}`
-  );
-  assert.equal(shardCountFromCi(ci, "no-such-job"), null);
-});
 
 test("hosted suites: names list unit shards, integration shards, then vitest", () => {
   assert.deepEqual(hostedSuiteNames(2, 2), [

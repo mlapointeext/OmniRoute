@@ -65,13 +65,6 @@ test.after(() => {
 });
 
 /** Let the fire-and-forget background measurement of the journal path settle. */
-async function waitFor(predicate: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.fail(`timed out waiting for ${label}`);
-}
 
 function journalArgs() {
   return {
@@ -482,7 +475,8 @@ test("a total probe failure is a complete observation, cached until the TTL, and
   });
 
   await safeLogEvents(journalArgs());
-  await waitFor(() => calls > 0, "the first background measurement");
+  assert.equal(calls, 0, "a cache miss in the journal cannot start a measurement");
+  await proxyEgress.resolveEgressIp(PROXY_URL, { force: true, mode: "dual" });
   const observation = getCachedEgressObservation(PROXY_URL);
   assert.ok(observation, "the failed observation is cached");
   assert.equal(
@@ -507,7 +501,7 @@ test("a total probe failure is a complete observation, cached until the TTL, and
   assert.equal(row.egress_ip_v6, null);
 });
 
-test("an incomplete cache entry is completed in the background and the next line carries both families", async () => {
+test("an explicit diagnostic completes a partial entry and the next log line carries both families", async () => {
   let calls = 0;
   // A sequential measurement: the first target answered, the second was never queried.
   proxyEgress._setEgressProbeForTests(async () => {
@@ -532,11 +526,9 @@ test("an incomplete cache entry is completed in the background and the next line
   });
 
   await safeLogEvents(journalArgs());
-  await waitFor(
-    () => (getCachedEgressObservation(PROXY_URL)?.complete ?? false) === true,
-    "the enrichment"
-  );
-  assert.equal(calls, 2, "the enrichment costs one measurement per URL and per TTL");
+  assert.equal(calls, 1, "logging a partial observation cannot start another measurement");
+  await proxyEgress.resolveEgressIp(PROXY_URL, { force: true, mode: "dual" });
+  assert.equal(calls, 2, "completing the observation costs one explicit measurement");
 
   await safeLogEvents(journalArgs());
   proxyLogger.flushProxyLogsSync();

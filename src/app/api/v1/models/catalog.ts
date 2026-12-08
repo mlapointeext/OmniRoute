@@ -19,7 +19,7 @@ import {
   isRegisteredImageModel,
   parseImageModel,
 } from "@omniroute/open-sse/config/imageRegistry";
-import { aiHordeImageCatalog } from "@omniroute/open-sse/services/aihordeImageCatalog";
+import "@omniroute/open-sse/services/aihordeImageCatalog";
 import { getAllRerankModels } from "@omniroute/open-sse/config/rerankRegistry";
 import {
   getAllAudioModels,
@@ -1857,14 +1857,6 @@ async function prepareCatalogBuild(
   }
 
   // Add image models (filtered by active providers).
-  // AI Horde image workers come and go — refresh the live detector first.
-  if (isProviderActive("aihorde")) {
-    try {
-      await aiHordeImageCatalog.ensureFresh();
-    } catch {
-      // Keep the last good snapshot (or none) if Horde is unreachable.
-    }
-  }
   const qoderImageConnections = getConnectionsForProvider("qoder", providerIdToAlias.qoder).filter(
     (connection) => connection.qoderImageEligible
   );

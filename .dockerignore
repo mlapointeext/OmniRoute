@@ -105,9 +105,17 @@ docs/diagrams/**/*.webp
 # so nested docs/**/*.md is implicitly kept without a re-include rule.
 *.md
 !README.md
+!CHANGELOG.md
 
-# Electron (separate build)
-electron
+# Desktop packaging uses only the Electron application inputs.
+electron/*
+!electron/package.json
+!electron/package-lock.json
+!electron/*.js
+!electron/assets/
+!electron/assets/**
+!electron/lib/
+!electron/lib/**
 
 # VS Code extension (separate project)
 vscode-extension
@@ -173,3 +181,27 @@ app.__qa_backup/
 .next-playwright/
 cloud/
 electron/dist-electron
+**/dist-electron
+.superpowers
+
+# Keep machine-local runtime stores and release key material outside the context.
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.sqlite
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
+**/.auth
+**/.credentials
+**/credentials.json
+**/.ssh
+**/.aws
+**/.gnupg
+**/.codex
+**/.opencode
+**/opencode.json
+**/opencode.jsonc

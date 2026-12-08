@@ -20,20 +20,8 @@ test("Electron detects a Store package or an explicit Store edition flag", () =>
   assert.equal(isStoreEdition({ windowsStore: "true" }, { OMNIROUTE_STORE_EDITION: "0" }), false);
 });
 
-test("Store edition hands updates to the Store and sets the embedded server flag", () => {
-  assert.match(main, /const storeEdition = isStoreEdition\(\)/);
-  assert.match(main, /storeEdition \? \{\} : require\("electron-updater"\)/);
-  assert.match(main, /function setupAutoUpdater\(\) \{\s*if \(storeEdition\) return;/);
-  assert.match(
-    main,
-    /function checkForUpdates\(silent = false\) \{\s*if \(storeEdition\) \{[\s\S]*?if \(!silent\) \{\s*sendToRenderer\("update-status", \{ status: "error", message: STORE_UPDATE_MESSAGE \}\);\s*\}\s*return;/
-  );
-  assert.match(main, /STORE_UPDATE_MESSAGE = "Updates are delivered by the Microsoft Store\."/);
-  assert.match(main, /function downloadUpdate\(\) \{\s*if \(storeEdition\) throw/);
-  assert.match(main, /function installUpdate\(\) \{\s*if \(storeEdition\) return;/);
-});
-
 test("only the Electron main process selects the embedded server's edition", () => {
+  assert.match(main, /const storeEdition = isStoreEdition\(\)/);
   assert.match(
     main,
     /const serverEnv = \{ \.\.\.persisted, \.\.\.preferredEnv, \.\.\.process\.env \};\s*(?:\/\/[^\n]*\n\s*)*for \(const key of Object\.keys\(serverEnv\)\) \{\s*if \(key\.toUpperCase\(\) === "OMNIROUTE_STORE_EDITION"\) delete serverEnv\[key\];/

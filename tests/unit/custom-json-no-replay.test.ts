@@ -178,6 +178,29 @@ test("a latched failure cancels a target still in flight", { timeout: 5000 }, as
   assert.equal(response.status, 503);
 });
 
+test("a latched success cancels the competing stream and keeps the winner linked to its caller", async () => {
+  const caller = new AbortController();
+  const seen = new Map<string, AbortSignal>();
+  const options = comboOptions(async (_body, model, target) => {
+    assert.ok(target?.modelAbortSignal);
+    seen.set(model, target.modelAbortSignal);
+    const response = completion(model);
+    return model === "business/a" ? markNoReplayResponse(response) : response;
+  });
+
+  const response = await runComboWithNoReplayLatch(options, async (latched) => {
+    const competingTarget = { modelAbortSignal: new AbortController().signal };
+    await latched.handleSingleModel({}, "openai/gpt-4o-mini", competingTarget);
+    return latched.handleSingleModel({}, "business/a", { modelAbortSignal: caller.signal });
+  });
+
+  assert.match(await response.text(), /business\/a/);
+  assert.equal(seen.get("business/a")?.aborted, false);
+  assert.equal(seen.get("openai/gpt-4o-mini")?.aborted, true);
+  caller.abort();
+  assert.equal(seen.get("business/a")?.aborted, true);
+});
+
 test("markCustomJsonNoReplay marks only custom-json connections", () => {
   const custom = completion("x");
   const chat = completion("x");

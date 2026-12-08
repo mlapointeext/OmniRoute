@@ -364,3 +364,32 @@ test("with first-chunk timing off the journal registers no deferred patch", asyn
     proxyLogger.clearProxyLogs();
   }
 });
+
+test("recording a direct turn never starts a public-IP diagnostic", async () => {
+  const { logProxyJournal } = await import("../../src/sse/handlers/proxyJournal.ts");
+  const { _setEgressProbeForTests, clearEgressCache } = await import("../../src/lib/proxyEgress.ts");
+  clearEgressCache();
+  let probes = 0;
+  _setEgressProbeForTests(async () => {
+    probes++;
+    return { ip: null, latencyMs: 0, ipv4: null, ipv6: null, complete: true };
+  });
+  try {
+    await logProxyJournal({
+      result: { success: true },
+      proxyInfo: null,
+      proxyLatency: 0,
+      provider: "local-fixture",
+      model: "test-model",
+      credentials: {},
+      comboName: null,
+      clientRawRequest: null,
+      tlsFingerprintUsed: false,
+      rotationAccount: null,
+      correlationId: "no-echo",
+    });
+    assert.equal(probes, 0);
+  } finally {
+    _setEgressProbeForTests(null);
+  }
+});

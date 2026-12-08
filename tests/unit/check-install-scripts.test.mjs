@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -171,10 +172,11 @@ test("the Node CLI verifies the versioned npm lockfiles in the repository", () =
   assert.match(output, /OK.*\bnpm lockfiles\b/);
 });
 
-function cliFixture(t) {
-  const cwd = mkdtempSync(join(dirname(fileURLToPath(import.meta.url)), ".install-scripts-"));
+function cliFixture(t, { checkout = true } = {}) {
+  const parent = checkout ? dirname(fileURLToPath(import.meta.url)) : tmpdir();
+  const cwd = mkdtempSync(join(parent, ".install-scripts-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  execFileSync("git", ["init", "--quiet"], { cwd });
+  if (checkout) execFileSync("git", ["init", "--quiet"], { cwd });
   const put = (file, data) => {
     const path = join(cwd, file);
     mkdirSync(dirname(path), { recursive: true });
@@ -189,6 +191,32 @@ function cliFixture(t) {
   };
   return { put, track, run };
 }
+
+test("a source-only build context audits the installed package against its reviewed lockfile", (t) => {
+  const { put, run } = cliFixture(t, { checkout: false });
+  const selected = "electron/package-lock.json";
+  const audit = () => run("--installed-in-context", selected);
+  put("config/quality/npm-install-scripts.json", {
+    schemaVersion: 1,
+    lockfiles: { [selected]: [], [LOCKFILE]: [] },
+  });
+  const lock = lockWith({ [PATH]: { ...dependency, hasInstallScript: false } });
+  put(selected, lock);
+  put("electron/package.json", lock.packages[""]);
+  const manifest = { name: "@example/native", version: "1.0.0" };
+  const installed = `electron/${PATH}/package.json`;
+  put(installed, manifest);
+  const result = audit();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /2 local manifests inspected/);
+
+  put(installed, { ...manifest, scripts: { postinstall: "node setup.js" } });
+  assert.match(audit().stderr, /no policy decision \(observed postinstall\)/);
+  assert.match(
+    run("--installed-in-context", "other/package-lock.json").stderr,
+    /expected a reviewed npm lockfile/
+  );
+});
 
 test("the CLI discovers new versioned lockfiles at arbitrary depths", (t) => {
   const { put, track, run } = cliFixture(t);

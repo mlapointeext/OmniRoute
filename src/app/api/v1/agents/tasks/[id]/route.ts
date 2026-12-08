@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAgent } from "@/lib/cloudAgent/registry";
+import { OPENCODE_TASK_PROVIDER } from "@/lib/cloudAgent/agents/opencodeV2";
+import { handleOpenCodeTask, requireOpenCodeTaskOperator } from "@/lib/cloudAgent/opencodeTaskApi";
 import {
   createCloudAgentTaskTable,
   getCloudAgentTaskById,
@@ -43,6 +45,12 @@ const CancelSchema = z.object({
   action: z.literal("cancel"),
 });
 
+const OpenCodeActionSchema = z.discriminatedUnion("action", [
+  ApproveSchema.strict(),
+  MessageSchema.strict(),
+  CancelSchema.strict(),
+]);
+
 const TaskActionSchema = z.discriminatedUnion("action", [
   ApproveSchema,
   MessageSchema,
@@ -70,6 +78,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         { error: "Task not found" },
         { status: 404, headers: getCloudAgentCorsHeaders(request) }
       );
+    }
+
+    if (task.provider_id === OPENCODE_TASK_PROVIDER) {
+      return await handleOpenCodeTask(request, id, { action: "status" });
     }
 
     const agent = getAgent(task.provider_id);
@@ -122,6 +134,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (authError) return authError;
 
     const { id } = await params;
+    const task = getCloudAgentTaskById(id);
+    if (task?.provider_id === OPENCODE_TASK_PROVIDER) {
+      const operatorError = await requireOpenCodeTaskOperator(request);
+      if (operatorError) return operatorError;
+      const body: unknown = await request.json().catch(() => null);
+      const action = OpenCodeActionSchema.safeParse(body);
+      if (!action.success) {
+        return NextResponse.json(
+          { error: "Validation failed", details: action.error.issues },
+          { status: 400, headers: getCloudAgentCorsHeaders(request) }
+        );
+      }
+      return await handleOpenCodeTask(request, id, action.data);
+    }
     const body = await request.json();
     const validation = TaskActionSchema.safeParse(body);
     if (!validation.success) {
@@ -131,7 +157,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
-    const task = getCloudAgentTaskById(id);
     if (!task) {
       return NextResponse.json(
         { error: "Task not found" },
@@ -213,6 +238,9 @@ export async function DELETE(
       );
     }
 
+    if (task.provider_id === OPENCODE_TASK_PROVIDER) {
+      return await handleOpenCodeTask(request, id, { action: "delete" });
+    }
     deleteCloudAgentTask(id);
     return NextResponse.json({ success: true }, { headers: getCloudAgentCorsHeaders(request) });
   } catch (error) {

@@ -39,7 +39,9 @@ test("Docker runtime uses digest-pinned Wolfi and the builder keeps its Node 26 
     /^cgr\.dev\/chainguard\/wolfi-base(?::[^@\s]+)?@sha256:[a-f0-9]{64}$/
   );
   assert.equal(stage("runner-base").base, "runtime-os");
-  assert.equal(stage("builder").base, "base");
+  assert.equal(stage("builder").base, "build-deps");
+  assert.equal(stage("desktop-builder").base, "build-deps");
+  assert.equal(stage("build-deps").base, "base");
   assert.match(stage("base").base, /^node:26\.\d/);
 });
 

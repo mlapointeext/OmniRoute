@@ -16,6 +16,7 @@ import type {
   recordCoreOwnedAntigravityQuotaState,
 } from "../../services/accountFallback.ts";
 import { createErrorResult, parseUpstreamError } from "../../utils/error.ts";
+import { isNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import { applyStatusRestatement } from "../../config/upstreamStatusRestatement.ts";
 import { appendGoogleDailyQuotaViolation } from "../../services/googleDailyQuota.ts";
 import { recoverAnthropicThinkingSignature } from "./thinkingSignatureRecovery.ts";
@@ -561,6 +562,10 @@ export async function runProviderExecutionPipeline(
       wire.currentModel,
       attempt
     );
+
+    if (isNoReplayResponse(attempt.response)) {
+      return toOutcome(attempt, wire.currentModel, currentConnectionId(connection), target);
+    }
 
     const isolateProbe = await state.isolateProbeFailures();
     const canRotateAccount = policy.allowAccountRotation && !isolateProbe;

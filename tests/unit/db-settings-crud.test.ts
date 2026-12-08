@@ -81,7 +81,7 @@ test("getSettings exposes defaults and updateSettings persists typed values", as
   assert.equal(updated.maxRetryIntervalSec, 12);
   assert.equal(updated.antigravitySignatureCacheMode, "enabled");
   assert.equal(updated.label, "task-303");
-  assert.equal(await settingsDb.isCloudEnabled(), true);
+  assert.equal(await settingsDb.isCloudEnabled(), false, "a saved legacy opt-in must stay inert");
 
   const reread = await settingsDb.getSettings();
   assert.equal(reread.cloudEnabled, true);

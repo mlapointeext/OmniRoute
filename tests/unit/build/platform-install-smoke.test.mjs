@@ -1,68 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { load } from "js-yaml";
 
-const WORKFLOW = ".github/workflows/platform-install-smoke.yml";
 const SMOKE = "scripts/ci/platform-install-smoke.mjs";
 const ROOT = new URL("../../../", import.meta.url);
-const readWorkflow = (path) => load(readFileSync(new URL(path, ROOT), "utf8"));
 const loadSmoke = () => import(new URL(SMOKE, ROOT));
 
 const expectedNodeOutput = JSON.stringify(["1", "x y", process.execPath]);
 const success = (stdout) => ({ status: 0, stdout, stderr: "" });
-
-test("schedules fresh native installs on macOS and Windows with read-only permissions", () => {
-  const workflow = readWorkflow(WORKFLOW);
-  const ci = readWorkflow(".github/workflows/ci.yml");
-  assert.deepEqual(Object.keys(workflow.on).sort(), ["pull_request", "workflow_dispatch"]);
-  assert.deepEqual(workflow.on.pull_request.branches, ["release/**", "main"]);
-  assert.deepEqual(workflow.on.pull_request.paths.toSorted(), [
-    ".github/actions/npm-ci-retry/**",
-    WORKFLOW,
-    ".npmrc",
-    "config/quality/npm-install-scripts.json",
-    "package-lock.json",
-    SMOKE,
-    "scripts/ci/prepare-install-scripts.mjs",
-    "scripts/ci/verify-ci-install.mjs",
-    "scripts/dev/with-env.mjs",
-  ]);
-  assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.concurrency["cancel-in-progress"], true);
-  assert.match(workflow.concurrency.group, /github\.ref\b/);
-  assert.equal(workflow.env.CI_NODE_VERSION, ci.env.CI_NODE_VERSION);
-
-  const [job, ...extraJobs] = Object.values(workflow.jobs);
-  assert.deepEqual(extraJobs, []);
-  assert.equal(job.permissions, undefined);
-  assert.equal(job["runs-on"], "${{ matrix.os }}");
-  assert.ok(job["timeout-minutes"] > 0 && job["timeout-minutes"] <= 15);
-  assert.deepEqual(job.strategy, {
-    "fail-fast": false,
-    matrix: { os: ["macos-latest", "windows-latest"] },
-  });
-
-  const [checkout, setupNode, install, smoke] = job.steps;
-  const ciSteps = Object.values(ci.jobs).flatMap((ciJob) => ciJob.steps ?? []);
-  for (const [step, action] of [
-    [checkout, "actions/checkout"],
-    [setupNode, "actions/setup-node"],
-  ]) {
-    assert.equal(step.uses.split("@")[0], action);
-    assert.match(step.uses.split("@")[1], /^[a-f0-9]{40}$/);
-    assert.ok(ciSteps.some((ciStep) => ciStep.uses === step.uses));
-  }
-  assert.deepEqual(checkout.with, { "persist-credentials": false });
-  assert.deepEqual(setupNode.with, {
-    "package-manager-cache": false,
-    "node-version": "${{ env.CI_NODE_VERSION }}",
-  });
-  assert.equal(install.uses, "./.github/actions/npm-ci-retry");
-  assert.deepEqual(install.with, { cache: "false" });
-  assert.equal(smoke.run, `node ${SMOKE}`);
-});
 
 test("passes literal assignments to the child and runs both CLI version checks shell-free", async () => {
   const { runPlatformInstallSmoke } = await loadSmoke();

@@ -11,6 +11,7 @@ import {
 } from "../../config/constants.ts";
 import { getModelTimeoutMs } from "../../config/providerModels.ts";
 import { getRegistryEntry } from "../../config/providerRegistry.ts";
+import { hasNoReplayDispatch, inheritNoReplayDispatch } from "../../utils/noReplayResponse.ts";
 import {
   getLoggedInputTokens,
   getLoggedOutputTokens,
@@ -383,6 +384,7 @@ export async function executeWithUpstreamStartTimeout<T>({
   signal,
   log,
   execute,
+  onDispatchedTimeout,
 }: {
   executor: unknown;
   provider: string;
@@ -392,6 +394,7 @@ export async function executeWithUpstreamStartTimeout<T>({
   signal: AbortSignal;
   log?: { warn?: (tag: string, message: string) => void } | null;
   execute: (signal: AbortSignal) => Promise<T>;
+  onDispatchedTimeout?: (error: Error) => T;
 }): Promise<T> {
   const { timeoutMs, requestScoped } = resolveEffectiveResponseStartBudget(
     executor,
@@ -449,12 +452,21 @@ export async function executeWithUpstreamStartTimeout<T>({
   let keepClientAbortLink = false;
   try {
     const result = await Promise.race([
-      execute(combinedController.signal),
+      execute(inheritNoReplayDispatch(signal, combinedController.signal)),
       timeoutPromise,
       abortPromise,
     ]);
     keepClientAbortLink = settledResultHasLiveBody(result);
     return result;
+  } catch (error) {
+    if (
+      error === timeoutError &&
+      onDispatchedTimeout &&
+      hasNoReplayDispatch(combinedController.signal)
+    ) {
+      return onDispatchedTimeout(timeoutError);
+    }
+    throw error;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
     // The timeout only bounds time-to-headers, but the client-abort link must

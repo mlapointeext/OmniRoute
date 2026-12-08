@@ -48,7 +48,13 @@ export function buildServerEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.
   for (const [key, value] of Object.entries(source)) {
     if (key.startsWith("OPENCODE_") && typeof value === "string") env[key] = value;
   }
-  return env;
+  // Keep updates and catalog downloads under the operator's control when
+  // OmniRoute manages OpenCode. Configured inference providers still work.
+  return {
+    ...env,
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
+  };
 }
 
 export function isLoopbackHost(hostname: string): boolean {

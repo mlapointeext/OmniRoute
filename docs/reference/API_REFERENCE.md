@@ -2117,7 +2117,7 @@ Cloud agent tasks (Claude Code, Codex Cloud, OpenHands, etc.) executed remotely 
 | POST   | `/api/v1/agents/tasks/[id]`   | Discriminated action: `{action: "approve"}`, `{action: "message", message}`, or `{action: "cancel"}`                                          |
 | DELETE | `/api/v1/agents/tasks/[id]`   | Delete a specific task by id                                                                                                                  |
 
-> **Auth:** management auth required on every method (`requireCloudAgentManagementAuth`). Prior to v3.8.0 these were unauthenticated — see commit `588a0333` for the breaking change.
+> **Auth:** The task routes use management authentication. OpenCode v2 tasks require a signed-in dashboard session or the machine-bound local CLI credential. See [Cloud Agents](../frameworks/CLOUD_AGENT.md#opencode-v2-tasks) for configuration.
 
 ```bash
 # Create a Claude Code cloud task

@@ -2,7 +2,7 @@
  * Behavioral regression test for warmModelCatalogCache() (src/instrumentation-node.ts).
  *
  * Covers the shared base on password-protected installs, success and failure
- * logging, and the conditional OpenRouter disk-cache warmup.
+ * logging, and offline OpenRouter catalog reads.
  *
  * mock.module() is unavailable in this tsx/ESM + Node native test-runner setup
  * (see tests/unit/proxyfetch-undici-retry.test.ts), so globalThis.fetch — a
@@ -86,7 +86,7 @@ function restoreRealFetch(): void {
   globalThis.fetch = REAL_FETCH;
 }
 
-test("warmModelCatalogCache warms the OpenRouter catalog once, and a real request with a different apiKey reuses it", async () => {
+test("warmModelCatalogCache warms the local catalog and serves a real request without contacting OpenRouter", async () => {
   await resetStorage();
   installFakeOpenRouterFetch();
   try {
@@ -99,7 +99,7 @@ test("warmModelCatalogCache warms the OpenRouter catalog once, and a real reques
     });
 
     await warmModelCatalogCache();
-    assert.equal(fetchCallCount, 1, "warmup should fetch the OpenRouter catalog exactly once");
+    assert.equal(fetchCallCount, 0, "warmup must not fetch the OpenRouter catalog");
 
     const key = await apiKeys.createApiKey("OpenRouter warmup client", "warm-catalog-test");
     const realReq = new Request("http://127.0.0.1/v1/models", {
@@ -110,8 +110,8 @@ test("warmModelCatalogCache warms the OpenRouter catalog once, and a real reques
     await response.text();
     assert.equal(
       fetchCallCount,
-      1,
-      "a real request with a different apiKey should reuse the warmed OpenRouter cache, not re-fetch"
+      0,
+      "a real request with a different apiKey should reuse the warmed local catalog"
     );
   } finally {
     restoreRealFetch();
@@ -135,7 +135,7 @@ test("warmModelCatalogCache makes no OpenRouter network call when no OpenRouter 
   }
 });
 
-test("warmModelCatalogCache never rejects, even when the OpenRouter fetch fails", async () => {
+test("warmModelCatalogCache never tries OpenRouter when the local cache is missing", async () => {
   await resetStorage();
   await providersDb.createProviderConnection({
     provider: "openrouter",
@@ -147,7 +147,7 @@ test("warmModelCatalogCache never rejects, even when the OpenRouter fetch fails"
   installFailingOpenRouterFetch();
   try {
     await assert.doesNotReject(() => warmModelCatalogCache());
-    assert.ok(fetchCallCount > 0, "precondition: the fetch was actually attempted and failed");
+    assert.equal(fetchCallCount, 0);
   } finally {
     restoreRealFetch();
   }

@@ -50,7 +50,7 @@ test.after(() => {
 let manageKey = "";
 let inferenceKey = "";
 
-const UNPROTECTED_FLAG = "RADAR_ENABLED";
+const UNPROTECTED_FLAG = "CLI_COMPAT_ALL";
 const EXTRA_PROTECTED = [
   "OMNIROUTE_ALLOW_PRIVATE_PROVIDER_URLS",
   "OMNIROUTE_ALLOW_LOCAL_PROVIDER_URLS",
@@ -216,6 +216,11 @@ describe("PUT/DELETE /api/settings/feature-flags protect security flags with log
     assert.equal(await put(UNPROTECTED_FLAG, "true"), 200);
     assert.equal(ffDb.getFeatureFlagOverrides()[UNPROTECTED_FLAG], "true");
     assert.equal(await put(UNPROTECTED_FLAG, undefined), 200);
+  });
+
+  test("legacy Radar writes are rejected even with management authorization", async () => {
+    assert.equal(await put("RADAR_ENABLED", "true", { bearer: manageKey }), 400);
+    assert.equal(ffDb.getFeatureFlagOverride("RADAR_ENABLED"), undefined);
   });
 
   test("login off: anonymous DELETE cannot clear a security override", async () => {

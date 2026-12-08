@@ -1,3 +1,4 @@
+import { inheritNoReplayDispatch } from "../../utils/noReplayResponse.ts";
 import { classifyProviderSafetyError } from "../../utils/providerSafety.ts";
 import { extractJsonErrorFields } from "../../utils/tencentEnvelope.ts";
 import { COMBO_HEDGE_CANCELLED_REASON } from "./comboAbortReasons.ts";
@@ -49,8 +50,9 @@ export async function runComboWithSafetyLatch(
   ) => {
     if (safetyResponse) return safetyResponse.clone();
     signal.throwIfAborted();
-    const modelAbortSignal = target?.modelAbortSignal
-      ? AbortSignal.any([signal, target.modelAbortSignal])
+    const targetSignal = target?.modelAbortSignal;
+    const modelAbortSignal = targetSignal
+      ? inheritNoReplayDispatch(targetSignal, AbortSignal.any([signal, targetSignal]))
       : signal;
     const result = await options.handleSingleModel(body, model, { ...target, modelAbortSignal });
     if (!safetyResponse && (await isSafetyRejection(result)) && !safetyResponse) {

@@ -10,6 +10,13 @@
  * See _tasks/superpowers/plans/2026-07-03-blocoJ-combo-hotpath-decomposition.md (Task 1).
  */
 import { buildErrorBody, errorResponse, sanitizeErrorMessage } from "../../utils/error.ts";
+import {
+  inheritNoReplayDispatch,
+  inheritNoReplayResponse,
+  isNoReplayResponse,
+  markNoReplayResponse,
+  observeNoReplayDispatch,
+} from "../../utils/noReplayResponse.ts";
 import { DECLARED_FIRST_OUTPUT_WAIT_CAP_MS } from "../comboConfig.ts";
 import { requestMediaRequirements, nonImageMediaFailures } from "./mediaCompatibility.ts";
 import { parseModel } from "../model.ts";
@@ -24,7 +31,12 @@ import {
 } from "./firstOutputStream.ts";
 import { holdComboReasoning } from "./reasoningHoldback.ts";
 import type { ReasoningHoldbackRequest } from "./reasoningCheckpoint.ts";
-import type { HandleSingleModel, SingleModelTarget, ComboLogger } from "./types.ts";
+import type {
+  HandleComboChatOptions,
+  HandleSingleModel,
+  SingleModelTarget,
+  ComboLogger,
+} from "./types.ts";
 
 /** Stable internal classification for OmniRoute's own combo per-target timer. */
 export const COMBO_TARGET_TIMEOUT_CODE = "combo_target_timeout";
@@ -255,7 +267,7 @@ async function gateFirstOutput(params: FirstOutputGateParams): Promise<Response>
   timeoutController.abort(stallErr);
   log.warn(
     "COMBO",
-    `Model ${modelStr} opened a stream but produced no output within ${Date.now() - startedAt}ms of dispatch (first-output budget ${firstOutputBudgetMs}ms) — falling back`
+    `Model ${modelStr} opened a stream but produced no output within ${Date.now() - startedAt}ms of dispatch (first-output budget ${firstOutputBudgetMs}ms) — ${isNoReplayResponse(dispatched) ? "terminal stream timeout" : "falling back"}`
   );
   return targetTimeoutResponse(modelStr);
 }
@@ -289,6 +301,7 @@ function incompatibleMediaResponse(
 
 export function buildTargetTimeoutRunner(deps: {
   handleSingleModel: HandleSingleModel;
+  latchNoReplayResponse?: HandleComboChatOptions["latchNoReplayResponse"];
   comboTargetTimeoutMs: number;
   log: ComboLogger;
   resolveTargetTimeoutMs?: (
@@ -309,6 +322,7 @@ export function buildTargetTimeoutRunner(deps: {
 ) => Promise<Response> {
   const {
     handleSingleModel,
+    latchNoReplayResponse,
     comboTargetTimeoutMs,
     log,
     resolveTargetTimeoutMs,
@@ -359,6 +373,14 @@ export function buildTargetTimeoutRunner(deps: {
 
     const startedAt = Date.now();
     const timeoutController = new AbortController();
+    const parentHedgeSignal = target?.modelAbortSignal ?? null;
+    const targetSignal = parentHedgeSignal
+      ? inheritNoReplayDispatch(
+          parentHedgeSignal,
+          AbortSignal.any([timeoutController.signal, parentHedgeSignal])
+        )
+      : timeoutController.signal;
+    const hasDispatchedNoReplay = observeNoReplayDispatch(targetSignal);
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     const timeoutPromise = new Promise<Response>((resolve) => {
@@ -371,18 +393,17 @@ export function buildTargetTimeoutRunner(deps: {
           abortError: abortErr,
           timestamp: Date.now(),
         });
+        const dispatched = hasDispatchedNoReplay();
         log.warn(
           "COMBO",
-          `Model ${modelStr} exceeded ${effectiveTimeoutMs}ms timeout — falling back`
+          `Model ${modelStr} exceeded ${effectiveTimeoutMs}ms timeout — ${dispatched ? "generation already dispatched" : "falling back"}`
         );
+        const response = targetTimeoutResponse(modelStr);
+        if (dispatched) markNoReplayResponse(response);
         timeoutController.abort(abortErr);
-        resolve(targetTimeoutResponse(modelStr));
+        resolve(dispatched && latchNoReplayResponse ? latchNoReplayResponse(response) : response);
       }, effectiveTimeoutMs);
     });
-    const parentHedgeSignal = target?.modelAbortSignal ?? null;
-    const targetSignal = parentHedgeSignal
-      ? AbortSignal.any([timeoutController.signal, parentHedgeSignal])
-      : timeoutController.signal;
     const targetWithSignal = {
       ...(target ?? {}),
       // Keep the caller's abort linked after headers are returned: the attempt's
@@ -418,7 +439,7 @@ export function buildTargetTimeoutRunner(deps: {
       clearTimeout(timeoutId);
     }
 
-    return gateFirstOutput({
+    const readyResponse = await gateFirstOutput({
       dispatched,
       modelStr,
       target,
@@ -430,5 +451,13 @@ export function buildTargetTimeoutRunner(deps: {
       log,
       reasoningHoldback,
     });
+    if (readyResponse === dispatched || !isNoReplayResponse(dispatched)) return readyResponse;
+
+    // Headers can precede buffered generation. Keep a gate failure terminal for this
+    // selected attempt and preserve the marker when the gate wraps a usable stream.
+    inheritNoReplayResponse(dispatched, readyResponse);
+    return !readyResponse.ok && latchNoReplayResponse
+      ? latchNoReplayResponse(readyResponse, dispatched)
+      : readyResponse;
   };
 }

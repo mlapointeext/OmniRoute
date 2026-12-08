@@ -104,6 +104,36 @@ test("assembleStandalone copies standalone + static + public + sidecars into out
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+test(
+  "Electron standalone assembly preserves nested relative package links",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "assemble-portable-link-"));
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const distDir = path.join(tmp, ".build/next");
+    const outDir = path.join(tmp, "electron-standalone");
+    const dependency = "node_modules/global-agent/node_modules";
+    const source = path.join(distDir, "standalone", dependency);
+    fs.mkdirSync(path.join(source, ".bin"), { recursive: true });
+    fs.mkdirSync(path.join(source, "semver", "bin"), { recursive: true });
+    fs.writeFileSync(path.join(source, "semver", "bin", "semver.js"), "portable\n");
+    fs.symlinkSync("../semver/bin/semver.js", path.join(source, ".bin", "semver"));
+
+    assembleStandalone({
+      distDir,
+      outDir,
+      projectRoot: tmp,
+      copyNatives: false,
+      materializeSymlinks: true,
+    });
+    fs.renameSync(path.join(distDir, "standalone"), path.join(distDir, "moved"));
+
+    const packaged = path.join(outDir, dependency, ".bin", "semver");
+    assert.equal(fs.readlinkSync(packaged), "../semver/bin/semver.js");
+    assert.equal(fs.readFileSync(packaged, "utf8"), "portable\n");
+  }
+);
+
 test("assembleStandalone prunes Next trace manifests but preserves runtime JSON", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "assemble-trace-prune-"));
   const distDir = path.join(tmp, ".build/next");

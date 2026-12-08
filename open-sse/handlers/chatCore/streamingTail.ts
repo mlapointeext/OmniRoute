@@ -55,6 +55,7 @@ import { runMemoryExtractionGate } from "./memoryExtraction.ts";
 import { mergeResponseToolNameMap } from "./passthroughToolNames.ts";
 import { runPluginOnResponseHook, runPluginOnStreamCompleteHook } from "./pluginOnResponse.ts";
 import { wrapReadableStreamWithFinalize } from "./streamFinalize.ts";
+import { inheritNoReplayResponse, isNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import { buildStreamLedgerDetails, recordStreamingCost } from "./streamingCost.ts";
 import {
   assembleStreamingPipeline,
@@ -199,9 +200,12 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
   // upstream body and synthesize an equivalent OpenAI SSE stream so the
   // streaming pipeline (and the client) get a valid stream.
   const jsonConversion = await convertJsonBodyWithinCap(providerResponse, { log, provider, model });
-  providerResponse = inheritModelAvailabilityEvidence(
+  providerResponse = inheritNoReplayResponse(
     providerResponse,
-    inheritCodexResponseFence(providerResponse, jsonConversion.response)
+    inheritModelAvailabilityEvidence(
+      providerResponse,
+      inheritCodexResponseFence(providerResponse, jsonConversion.response)
+    )
   );
   const streamReadinessPolicy = resolveStreamReadinessTimeout({
     baseTimeoutMs: STREAM_READINESS_TIMEOUT_MS,
@@ -329,14 +333,17 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
         classificationError: classificationReason,
         errorType: streamReadiness.type,
         errorCode: streamReadiness.code,
-        response: failureResponse,
+        response: inheritNoReplayResponse(providerResponse, failureResponse),
       },
       carry: { onPipelineStreamError, onClientDisconnectFinalize, turnExecutionHandedOffToStream },
     };
   }
-  providerResponse = inheritModelAvailabilityEvidence(
+  providerResponse = inheritNoReplayResponse(
     providerResponse,
-    inheritCodexResponseFence(providerResponse, streamReadiness.response)
+    inheritModelAvailabilityEvidence(
+      providerResponse,
+      inheritCodexResponseFence(providerResponse, streamReadiness.response)
+    )
   );
 
   // Flush-empty retry (opt-in `FLUSH_EMPTY_RETRY_ENABLED`, default off): when the
@@ -360,7 +367,12 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
   // Known TTFT cost when armed: a small valid turn under the cap is fully
   // buffered before the first client byte (flag off by default, so the
   // streaming path is untouched unless opted in).
-  if (stream && providerResponse.ok && providerResponse.body) {
+  if (
+    stream &&
+    providerResponse.ok &&
+    providerResponse.body &&
+    !isNoReplayResponse(providerResponse)
+  ) {
     let flushEmptyRetryArmed = false;
     try {
       // #20092: post-tool continuations arm the retry by default — an empty
@@ -966,13 +978,16 @@ export async function runStreamingTail(deps: StreamingTailDeps) {
     response: { status: 200, streamed: true },
   });
 
-  const response = inheritCodexResponseFence(
+  const response = inheritNoReplayResponse(
     providerResponse,
-    inheritEmptyTurnPolicy(
+    inheritCodexResponseFence(
       providerResponse,
-      new Response(clientFacingStream, {
-        headers: responseHeaders,
-      })
+      inheritEmptyTurnPolicy(
+        providerResponse,
+        new Response(clientFacingStream, {
+          headers: responseHeaders,
+        })
+      )
     )
   );
   turnExecutionHandedOffToStream = true;

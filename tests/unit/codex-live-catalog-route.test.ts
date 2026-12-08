@@ -42,6 +42,32 @@ const connection = () =>
     providerSpecificData: { autoFetchModels: false },
   });
 
+test("scheduled refresh reaches the configured provider without refreshing public metadata", async () => {
+  const c = await connection();
+  const { buildModelSyncInternalHeaders } =
+    await import("../../src/shared/services/modelSyncScheduler.ts");
+  const requests: string[] = [];
+  globalThis.fetch = async (input) => {
+    requests.push(new URL(String(input)).hostname);
+    return Response.json({
+      models: [{ slug: "codex-scheduled-fixture", visibility: "list", supported_in_api: true }],
+    });
+  };
+
+  const response = await GET(
+    new Request(`http://localhost/api/providers/${c.id}/models?refresh=true&chatOnly=true`, {
+      headers: buildModelSyncInternalHeaders(),
+    }),
+    { params: { id: c.id } }
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(ids(body), ["codex-scheduled-fixture"]);
+  assert.equal(body.discovery.clientVersion.source, "pinned");
+  assert.equal(body.discovery.clientVersion.degraded, undefined);
+  assert.deepEqual(requests, ["chatgpt.com"]);
+});
+
 test("live IDs replace stale account cache without adding static or GitHub-only models", async () => {
   const c = await connection();
   let modelId = "codex-live-before";

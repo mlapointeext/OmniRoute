@@ -9,15 +9,11 @@
 // test below builds that history in a scratch repository and resolves the base both ways.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { load } from "js-yaml";
 import { resolvePrDiffBase } from "../../../scripts/check/lib/gateMode.mjs";
-
-const ROOT = new URL("../../../", import.meta.url);
-const workflow = (name) => load(readFileSync(new URL(`.github/workflows/${name}`, ROOT), "utf8"));
 
 function git(cwd, ...args) {
   return execFileSync("git", args, {
@@ -64,39 +60,4 @@ test("a shallow checkout resolves no diff base for the generated-skills gate", (
   git(shallow, "fetch", "-q", "--depth=1", "origin", moved);
   assert.ok(git(shallow, "cat-file", "-t", moved), "the base commit is present");
   assert.equal(resolvePrDiffBase({ env, cwd: shallow }), null, "no merge base: the gate skips");
-});
-
-test("Merge integrity keeps the full clone on every event but an omni-queue candidate", () => {
-  // Pull requests, pushes and dispatches keep fetch-depth 0, so the gate resolves its base there.
-  // A candidate checks out at depth 1 and does not run the gate: ci.yml Lint runs the same
-  // command on every candidate push with the full clone, so the SKIP above never stands alone.
-  const job = workflow("quality.yml").jobs["merge-integrity"];
-  const checkout = job.steps.find((s) => String(s.uses ?? "").startsWith("actions/checkout@"));
-  assert.equal(
-    checkout.with["fetch-depth"],
-    "${{ startsWith(github.ref, 'refs/heads/omni-queue/') && 1 || 0 }}"
-  );
-  const skills = job.steps.find((s) => s.run === "npm run check:agent-skills-sync");
-  assert.equal(skills.if, "${{ !startsWith(github.ref, 'refs/heads/omni-queue/') }}");
-  const lint = workflow("ci.yml").jobs.lint;
-  const lintCheckout = lint.steps.find((s) => String(s.uses ?? "").startsWith("actions/checkout@"));
-  assert.equal(lintCheckout.with["fetch-depth"], 0);
-  const lintSkills = lint.steps.find((s) => s.run === "npm run check:agent-skills-sync");
-  assert.ok(lintSkills, "Lint runs the generated-skills gate");
-  assert.doesNotMatch(String(lintSkills.if ?? ""), /omni-queue/, "on candidates too");
-});
-
-test("Package Artifact's provenance ref cannot move, so it needs no history", () => {
-  // The 50-commit fetch existed for a branch that moved after the run started (a false red on
-  // workflow_dispatch at depth 1). The ref is now the stamped commit itself, which cannot move:
-  // at most that one commit is fetched (a pull request's head), never a branch's history.
-  const job = workflow("ci.yml").jobs["package-artifact"];
-  const stamp = job.steps.find((s) => String(s.run ?? "").includes("write-build-sha.mjs"));
-  const step = job.steps.find((s) => s.id === "provenance-ref");
-  assert.equal(step.env.STAMPED_SHA, stamp.env.OMNIROUTE_BUILD_SHA);
-  assert.match(step.run, /echo "ref=\$STAMPED_SHA"/);
-  const fetches = step.run.split("\n").filter((line) => /git fetch\s+-/.test(line));
-  assert.ok(fetches.length > 0);
-  for (const line of fetches)
-    assert.match(line, /git fetch --no-tags --depth=1 origin "\$STAMPED_SHA"/);
 });

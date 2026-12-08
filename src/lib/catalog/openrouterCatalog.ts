@@ -118,44 +118,13 @@ export async function getOpenRouterCatalog(): Promise<{
   cachedAt: string | null;
   fromCache: boolean;
 }> {
-  const ttl = getTTL();
   const cache = readCache();
-  const now = Date.now();
-
-  // Return cached data if still within TTL
-  if (cache && cache.fetchedAt) {
-    const age = now - new Date(cache.fetchedAt).getTime();
-    if (age < ttl) {
-      return {
-        data: cache.data,
-        stale: false,
-        cachedAt: cache.fetchedAt,
-        fromCache: true,
-      };
-    }
-  }
-
-  // Cache expired or missing — attempt fresh fetch
-  try {
-    const data = await fetchFromAPI();
-    writeCache(data);
-    return { data, stale: false, cachedAt: null, fromCache: false };
-  } catch (err) {
-    console.warn("[OpenRouterCatalog] Fetch failed, using stale cache:", err);
-
-    // Stale-if-error: return old cache if available
-    if (cache) {
-      return {
-        data: cache.data,
-        stale: true,
-        cachedAt: cache.fetchedAt,
-        fromCache: true,
-      };
-    }
-
-    // No cache at all — return empty with error signal
-    return { data: [], stale: true, cachedAt: null, fromCache: false };
-  }
+  return {
+    data: cache?.data ?? [],
+    stale: !cache || Date.now() - Date.parse(cache.fetchedAt) >= getTTL(),
+    cachedAt: cache?.fetchedAt ?? null,
+    fromCache: cache !== null,
+  };
 }
 
 /**

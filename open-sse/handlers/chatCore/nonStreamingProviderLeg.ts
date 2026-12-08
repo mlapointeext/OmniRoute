@@ -50,6 +50,7 @@ import {
 import { isEmptyContentResponse } from "../../services/errorClassifier.ts";
 import { createRequestFamilyFallback } from "../../services/modelFamilyFallbackPolicy.ts";
 import { hasTrustedEmptyTurn } from "../../utils/emptyTurnPolicy.ts";
+import { inheritNoReplayResponse, isNoReplayResponse } from "../../utils/noReplayResponse.ts";
 import { FORMATS } from "../../translator/formats.ts";
 import { scopeGeminiThoughtSignatureNamespace } from "../../services/geminiThoughtSignatureStore.ts";
 import { hasActiveClaudeThinking } from "../../utils/thinkingBudget.ts";
@@ -219,7 +220,7 @@ function legError(
   retryAfterMs?: number | null,
   errorCode?: string,
   errorType?: string,
-  opts?: { passthrough?: boolean }
+  opts?: { passthrough?: boolean; upstreamResponse?: Response }
 ): ChatCoreErrorResult {
   // createErrorResult(..., errorCode, errorType, upstreamDetails, opts)
   // - opts is the 7th arg, not the 6th.
@@ -232,6 +233,7 @@ function legError(
     undefined,
     opts
   );
+  if (opts?.upstreamResponse) inheritNoReplayResponse(opts.upstreamResponse, result.response);
   (result as ChatCoreErrorResult).originalError = originalError;
   return result as ChatCoreErrorResult;
 }
@@ -553,6 +555,7 @@ export async function runNonStreamingProviderLeg(
         // The sanitized response still answers for the attempt's Codex owner: failure writes
         // keyed on it must use that attempt's fence, not the invocation's original one.
         if (outcome.result.response && sanitized.response) {
+          inheritNoReplayResponse(outcome.result.response, sanitized.response);
           inheritCodexResponseFence(outcome.result.response, sanitized.response);
         }
         return {
@@ -753,7 +756,11 @@ export async function runNonStreamingProviderLeg(
     );
 
     // -- Model-unavailable -> family fallback (initial only) --------------------
-    if (allowModelFallback && isModelUnavailableError(statusCode, message, provider)) {
+    if (
+      allowModelFallback &&
+      !isNoReplayResponse(providerResponse) &&
+      isModelUnavailableError(statusCode, message, provider)
+    ) {
       const triedModels = new Set<string>([currentModel]);
       const nextModel = await familyFallback.getNext(currentModel, triedModels);
       if (nextModel) {
@@ -829,7 +836,11 @@ export async function runNonStreamingProviderLeg(
     }
 
     // -- Context overflow -> family fallback (initial only) ---------------------
-    if (allowModelFallback && isContextOverflowError(statusCode, message)) {
+    if (
+      allowModelFallback &&
+      !isNoReplayResponse(providerResponse) &&
+      isContextOverflowError(statusCode, message)
+    ) {
       const triedModels = new Set<string>([currentModel]);
       const nextModel = await familyFallback.getForContextOverflow(currentModel, triedModels);
       if (nextModel) {
@@ -943,7 +954,7 @@ export async function runNonStreamingProviderLeg(
       retryAfterMs,
       upstreamErrorCode,
       upstreamErrorType,
-      { passthrough: sourceFormat === FORMATS.CLAUDE }
+      { passthrough: sourceFormat === FORMATS.CLAUDE, upstreamResponse: providerResponse }
     );
     errorResult.rawMessage = message;
     errorResult.internalRetryAfterMs = internalRetryAfterMs;
@@ -990,7 +1001,8 @@ export async function runNonStreamingProviderLeg(
       new Error(parsed.message),
       null,
       "invalid_sse_payload",
-      "invalid_sse_payload"
+      "invalid_sse_payload",
+      { upstreamResponse: providerResponse }
     );
     return {
       kind: "error",
@@ -1019,7 +1031,8 @@ export async function runNonStreamingProviderLeg(
       new Error(parsed.message),
       null,
       "invalid_json_payload",
-      "invalid_json_payload"
+      "invalid_json_payload",
+      { upstreamResponse: providerResponse }
     );
     return {
       kind: "error",
@@ -1167,7 +1180,7 @@ export async function runNonStreamingProviderLeg(
   ) {
     const buyerCostMicro = readBuyerCostMicro(responseBody);
     const errMsg = "Provider returned empty content";
-    if (allowModelFallback) {
+    if (allowModelFallback && !isNoReplayResponse(providerResponse)) {
       const triedModels = new Set<string>([currentModel]);
       const nextModel = await familyFallback.getNext(currentModel, triedModels);
       if (nextModel) {
@@ -1358,7 +1371,17 @@ export async function runNonStreamingProviderLeg(
         connectionId,
         model: currentModel,
       });
-      const errorResult = legError(502, errMsg, new Error(errMsg), null, "empty_content");
+      const errorResult = legError(
+        502,
+        errMsg,
+        new Error(errMsg),
+        null,
+        "empty_content",
+        undefined,
+        {
+          upstreamResponse: providerResponse,
+        }
+      );
       return {
         kind: "error",
         upstreamHttpSelection,

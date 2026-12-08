@@ -8,10 +8,9 @@ lastUpdated: 2026-06-28
 
 > **Source of truth:** `src/lib/cloudAgent/` and `src/app/api/v1/agents/tasks/`
 
-OmniRoute orchestrates third-party cloud-hosted coding agents (Codex Cloud, Cursor,
-Devin, Jules) as long-running tasks. Each agent is wrapped behind a uniform interface so
-clients can submit a prompt + repo URL and receive results without dealing with
-provider-specific APIs.
+OmniRoute orchestrates coding agents as long-running tasks. Clients submit a prompt
+and repository reference through the same API for Codex Cloud, Cursor, Devin, Jules
+and an operator-configured OpenCode v2 server.
 
 A Cloud Agent task is **not** a regular chat completion. It is a durable, multi-step
 unit of work that may take minutes to hours, can produce a Pull Request as its
@@ -23,12 +22,13 @@ artifact, and supports follow-up messages and (in some providers) plan approval 
 
 ## Supported Agents
 
-| Provider ID    | Class              | Source                                | Upstream Base URL                       | Plan Approval |
-| -------------- | ------------------ | ------------------------------------- | --------------------------------------- | ------------- |
-| `jules`        | `JulesAgent`       | `src/lib/cloudAgent/agents/jules.ts`  | `https://jules.googleapis.com/v1alpha`  | Yes           |
-| `devin`        | `DevinAgent`       | `src/lib/cloudAgent/agents/devin.ts`  | `https://api.devin.ai/v1`               | Yes           |
-| `codex-cloud`  | `CodexCloudAgent`  | `src/lib/cloudAgent/agents/codex.ts`  | `https://api.openai.com/v1/codex/cloud` | No (auto)     |
-| `cursor-cloud` | `CursorCloudAgent` | `src/lib/cloudAgent/agents/cursor.ts` | `https://api.cursor.com/v0`             | No (auto)     |
+| Provider ID    | Class              | Source                                    | Upstream Base URL                       | Plan Approval       |
+| -------------- | ------------------ | ----------------------------------------- | --------------------------------------- | ------------------- |
+| `jules`        | `JulesAgent`       | `src/lib/cloudAgent/agents/jules.ts`      | `https://jules.googleapis.com/v1alpha`  | Yes                 |
+| `devin`        | `DevinAgent`       | `src/lib/cloudAgent/agents/devin.ts`      | `https://api.devin.ai/v1`               | Yes                 |
+| `codex-cloud`  | `CodexCloudAgent`  | `src/lib/cloudAgent/agents/codex.ts`      | `https://api.openai.com/v1/codex/cloud` | No (auto)           |
+| `cursor-cloud` | `CursorCloudAgent` | `src/lib/cloudAgent/agents/cursor.ts`     | `https://api.cursor.com/v0`             | No (auto)           |
+| `opencode-v2`  | `OpencodeV2Agent`  | `src/lib/cloudAgent/agents/opencodeV2.ts` | Operator-configured OpenCode v2 server  | Managed in OpenCode |
 
 Registry: `src/lib/cloudAgent/registry.ts` — exports `getAgent(providerId)`,
 `getAvailableAgents()`, and `isCloudAgentProvider(providerId)`. The registry is a
@@ -60,7 +60,7 @@ Interactions:
   POST /api/v1/agents/tasks/[id]  body: { action: "approve" | "message" | "cancel" }
     → agent.approvePlan(externalId, credentials)        for "approve"
     → agent.sendMessage(externalId, message, credentials) for "message"
-    → status flips to "cancelled"                       for "cancel" (local-only)
+    → cancel upstream if supported, then record the resulting status
 ```
 
 Sync is **lazy**: status is refreshed from the upstream on every `GET /tasks/[id]`.
@@ -192,6 +192,14 @@ export interface CloudAgentTask {
 Validation schemas (`CreateCloudAgentTaskSchema`, `UpdateCloudAgentTaskSchema`) are
 exported alongside the types and are used by the route handlers.
 
+OpenCode task creation and follow-ups reserve a prompt ID before sending the
+request to OpenCode. A `202` response means the task is recorded and admission is
+still unconfirmed. Poll the task. To retry a pending submission, send the same
+text through the task's `message` action so OpenCode receives the same prompt ID.
+Wait for the current prompt to settle before sending different text. Cancelling
+an unconfirmed prompt retires the upstream session once OmniRoute verifies
+that execution stopped. This prevents a delayed prompt from starting later.
+
 ## Database
 
 Source: `src/lib/cloudAgent/db.ts` — table is created lazily via
@@ -295,16 +303,17 @@ curl -X POST http://localhost:20128/api/v1/agents/tasks/<id> \
   -d '{"action":"message","message":"Also add a unit test for the parser"}'
 ```
 
-### Cancel (local status only)
+### Cancel
 
 ```bash
 curl -X POST http://localhost:20128/api/v1/agents/tasks/<id> \
   -d '{"action":"cancel"}'
 ```
 
-`cancel` flips `status` to `"cancelled"` in the local DB but does **not** call the
-upstream provider — there is no abort RPC in `CloudAgentBase`. To stop billing
-upstream, terminate the task in the provider's own console.
+For OpenCode v2, `cancel` asks the server to interrupt the task's session without
+resuming it. OmniRoute records `cancelled` on confirmation. A server that reports
+no interrupted execution yields HTTP 409. For other providers, cancel updates
+OmniRoute's task record. Stop execution in the provider console.
 
 ## REST API — Cloud Provider Plumbing
 
@@ -383,8 +392,49 @@ status events to the JSON-RPC 2.0 protocol. See [A2A-SERVER.md](./A2A-SERVER.md)
 | `JWT_SECRET`     | Required for management auth on task endpoints              |
 | `API_KEY_SECRET` | Required to encrypt provider connection credentials at rest |
 
-No Cloud-Agent-specific env vars exist today — every secret lives in the
-`provider_connections` table.
+### OpenCode v2 tasks
+
+Enable this integration on an operator-managed OpenCode v2 server. Configure the
+server's model, tool permissions, filesystem isolation, and network access for
+the repository before enabling tasks. OmniRoute verifies the selected primary
+agent and workspace and uses OpenCode's configured permissions.
+
+Set these variables on OmniRoute and supply the same password to OpenCode via
+`OPENCODE_PASSWORD`. OpenCode v2 uses the fixed Basic auth username `opencode`.
+See [OpenCode's server authentication guide](https://opencode.ai/docs/migrate-v1/#server-authentication).
+
+| Variable                             | Value                                                                                     |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `OMNIROUTE_OPENCODE_AGENT_ENABLED`   | Set to `true` to enable task submission.                                                  |
+| `OMNIROUTE_OPENCODE_AGENT_BASE_URL`  | OpenCode HTTPS origin or loopback HTTP address. A reverse-proxy path prefix is supported. |
+| `OMNIROUTE_OPENCODE_AGENT_PASSWORD`  | Password configured on the OpenCode server.                                               |
+| `OMNIROUTE_OPENCODE_AGENT_DIRECTORY` | Exact absolute path of the prepared workspace on the OpenCode server.                     |
+| `OMNIROUTE_OPENCODE_AGENT_REPO_NAME` | Repository label that callers must supply in `source.repoName`.                           |
+| `OMNIROUTE_OPENCODE_AGENT_REPO_URL`  | Repository URL that callers must supply in `source.repoUrl`.                              |
+| `OMNIROUTE_OPENCODE_AGENT_NAME`      | ID of the permitted primary OpenCode agent.                                               |
+
+Send the following JSON to `POST /api/v1/agents/tasks`, with the configured
+repository name and URL.
+
+```json
+{
+  "providerId": "opencode-v2",
+  "prompt": "Run the unit tests and summarize the results.",
+  "source": {
+    "repoName": "team/project",
+    "repoUrl": "https://github.com/team/project"
+  }
+}
+```
+
+OpenCode v2 tasks require a signed-in dashboard session or the machine-bound
+local CLI credential, including when OmniRoute login is disabled. The configured
+repository labels select the prepared workspace. The API accepts only text and
+these labels, so branch and environment overrides, PR automation, and plan
+approval options return HTTP 400. Use the returned OmniRoute task ID to poll
+status, send a follow-up, or cancel. Polling returns user and assistant text and
+summarizes the final assistant response. To delete a running task's local
+record, first cancel it or wait for it to finish and refresh its status.
 
 ## See Also
 

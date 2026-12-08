@@ -30,9 +30,11 @@ const FLAG_READERS = [
 
 /**
  * Keys read through the flag resolver on purpose without a catalog definition: env / DB
- * override knobs that predate this test. Each entry names the file that reads it.
+ * override knobs and retired flags with compatibility reads. Each entry names a reader.
  */
 const UNREGISTERED_BY_DESIGN: Record<string, string> = {
+  // Compatibility callers still read it, and resolveFeatureFlag always returns false.
+  RADAR_ENABLED: "src/lib/radar/scheduler.ts",
   PROBE_CAN_DISABLE: "src/shared/utils/probeOrigin.ts",
   STREAM_THROUGHPUT_WATCHDOG_ENABLED: "src/lib/resilience/settings/normalize.ts",
 };
@@ -82,7 +84,7 @@ test("every flag key the code reads by literal is a registered flag", () => {
 
 test("the scan finds the flag reads it is meant to guard", () => {
   assert.ok(readInCode.size > 50, `only ${readInCode.size} flag keys found in src/ and open-sse/`);
-  assert.ok(readInCode.has("PII_REDACTION_ENABLED") || readInCode.has("RADAR_ENABLED"));
+  assert.ok(readInCode.has("PII_REDACTION_ENABLED"));
 });
 
 test("each key unregistered by design is still read where it says, and still unregistered", () => {

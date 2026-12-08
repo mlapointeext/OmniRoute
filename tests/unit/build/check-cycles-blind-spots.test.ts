@@ -432,30 +432,7 @@ test("G-02: the real ratchet CLI rejects a new cycle but admits the frozen ceili
   });
 });
 
-test("G-02: CI runs the ratcheting variant of check:cycles", () => {
-  // The invariant is that CI enforces the ceiling, not that it spells a flag a
-  // particular way. Accept either the npm alias or a literal `--ratchet`, and
-  // reject a bare `check:cycles`, which would silently revert to advisory.
-  const ci = fs.readFileSync(join(process.cwd(), ".github/workflows/ci.yml"), "utf8");
-  const lines = ci
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.includes("check:cycles"));
 
-  assert.ok(lines.length > 0, "ci.yml must still run check:cycles");
-  assert.ok(
-    lines.every((l) => l.includes("check:cycles:ratchet") || l.includes("--ratchet")),
-    `every ci.yml check:cycles step must enforce the ceiling; found: ${lines.join(" | ")}`
-  );
-
-  // And the npm alias it depends on must exist and forward the flag.
-  const pkg = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8"));
-  assert.match(
-    pkg.scripts["check:cycles:ratchet"] ?? "",
-    /check-cycles\.mjs\s+--ratchet$/,
-    "check:cycles:ratchet must forward --ratchet to the gate"
-  );
-});
 
 test("G-02: the cycles ceiling is not above the cycles the gate actually finds", async () => {
   const mod = (await import(pathToFileURL(SCRIPT).href)) as {

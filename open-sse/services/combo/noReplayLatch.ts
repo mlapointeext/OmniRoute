@@ -1,5 +1,9 @@
 import { errorResponse } from "../../utils/error.ts";
-import { isNoReplayResponse } from "../../utils/noReplayResponse.ts";
+import {
+  inheritNoReplayDispatch,
+  isNoReplayResponse,
+  markNoReplayResponse,
+} from "../../utils/noReplayResponse.ts";
 import { COMBO_HEDGE_CANCELLED_REASON } from "./comboAbortReasons.ts";
 import type { HandleComboChatOptions } from "./types.ts";
 
@@ -9,7 +13,7 @@ type ComboInner = (options: HandleComboChatOptions) => Promise<Response>;
 const stopStrategy = () => errorResponse(499, "No-replay response latched");
 
 /**
- * Custom JSON API nodes: a business request is never replayed on another combo target.
+ * Once a non-replayable provider dispatches a request, no other combo target may replay it.
  *
  * The first target response carrying the no-replay marker (open-sse/utils/noReplayResponse.ts)
  * becomes the combo's final answer — success, error or empty reply alike. The latch sits
@@ -23,38 +27,67 @@ export async function runComboWithNoReplayLatch(
   options: HandleComboChatOptions,
   inner: ComboInner
 ): Promise<Response> {
-  const terminalController = new AbortController();
+  const activeAttempts = new Set<AbortController>();
   let latched: Response | null = null;
+  let selectedResponse: Response | null = null;
+  const releaseLatchedClone = (): void => {
+    if (latched !== selectedResponse) void latched?.body?.cancel().catch(() => {});
+  };
+  const latchNoReplayResponse = (result: Response, supersedes?: Response): Response => {
+    if (latched) {
+      // First-output validation can replace only its own provisional stream.
+      if (supersedes === selectedResponse) {
+        releaseLatchedClone();
+        latched = result;
+        selectedResponse = result;
+      }
+      return stopStrategy();
+    }
+    selectedResponse = result;
+    latched = result.ok ? markNoReplayResponse(result.clone()) : result;
+    for (const competingAttempt of activeAttempts) {
+      competingAttempt.abort(new Error(COMBO_HEDGE_CANCELLED_REASON));
+    }
+    activeAttempts.clear();
+    return result.ok ? result : stopStrategy();
+  };
   const handleSingleModel: HandleComboChatOptions["handleSingleModel"] = async (
     body,
     model,
     target
   ) => {
     if (latched) return stopStrategy();
+    const parentSignal = target?.modelAbortSignal;
+    const attempt = parentSignal ? new AbortController() : null;
+    // A competing response may keep streaming after its headers have returned.
+    if (attempt) activeAttempts.add(attempt);
     const result = await options.handleSingleModel(
       body,
       model,
-      target?.modelAbortSignal
+      parentSignal && attempt
         ? {
             ...target,
-            modelAbortSignal: AbortSignal.any([terminalController.signal, target.modelAbortSignal]),
+            modelAbortSignal: inheritNoReplayDispatch(
+              parentSignal,
+              AbortSignal.any([attempt.signal, parentSignal])
+            ),
           }
         : target
     );
     if (!isNoReplayResponse(result)) return result;
-    if (!latched) {
-      latched = result.ok ? result.clone() : result;
-      terminalController.abort(new Error(COMBO_HEDGE_CANCELLED_REASON));
-    }
-    return result.ok ? result : stopStrategy();
+    if (attempt) activeAttempts.delete(attempt);
+    return latchNoReplayResponse(result);
   };
   let response: Response;
   try {
-    response = await inner({ ...options, handleSingleModel });
+    response = await inner({ ...options, handleSingleModel, latchNoReplayResponse });
   } catch (error) {
     if (!latched) throw error;
     return latched;
   }
-  if (!latched || isNoReplayResponse(response)) return response;
-  return latched;
+  if (isNoReplayResponse(response)) {
+    if (latched !== response) releaseLatchedClone();
+    return response;
+  }
+  return latched ?? response;
 }

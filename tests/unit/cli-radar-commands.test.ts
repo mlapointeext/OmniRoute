@@ -85,72 +85,55 @@ test("radar sync posts only to the local aggregate route and prints per-feed res
   }
 });
 
-test("CLI registry exposes nested radar star, status, and sync commands", async () => {
+test("the CLI no longer registers hosted Radar commands", async () => {
   const { createProgram } = await import("../../bin/cli/program.mjs");
   const program = createProgram();
-  const radar = program.commands.find((command) => command.name() === "radar");
-  assert.ok(radar);
-  assert.deepEqual(radar.commands.map((command) => command.name()).sort(), [
-    "star",
-    "status",
-    "sync",
-  ]);
-
-  for (const locale of ["en", "pt-BR"]) {
-    const messages = JSON.parse(
-      fs.readFileSync(path.resolve(process.cwd(), `bin/cli/locales/${locale}.json`), "utf8")
-    ) as { radar?: Record<string, unknown> };
-    assert.equal(typeof messages.radar?.description, "string");
-    assert.equal(typeof messages.radar?.status, "string");
-    assert.equal(typeof messages.radar?.sync, "string");
-  }
+  assert.equal(program.commands.some((command) => command.name() === "radar"), false);
 });
 
-test("the CLI binary keeps radar star JSON parseable when loading a local env file", async (t) => {
-  const dataDir = fs.mkdtempSync(path.join(tmpdir(), "omniroute-radar-star-cli-"));
+test("legacy Radar invocations fail locally without contacting the configured server", async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(tmpdir(), "omniroute-retired-radar-cli-"));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(dataDir, ".env"), "APP_LOG_TO_FILE=false\n");
-
-  const state = { state: "locked", login: null, expiresAt: null, enforceAfter: null };
   const requests: string[] = [];
   const server = createServer((request, response) => {
     requests.push(`${request.method} ${request.url}`);
-    response.writeHead(200, { "content-type": "application/json", connection: "close" });
-    response.end(JSON.stringify({ star: state }));
+    response.writeHead(403).end();
   });
   t.after(() => {
-    server.close();
+    server.closeAllConnections();
+    return new Promise<void>((resolve) => server.close(() => resolve()));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
 
-  const { stdout, stderr } = await promisify(execFile)(
-    process.execPath,
-    [
-      path.resolve("bin/omniroute.mjs"),
-      "--base-url",
-      `http://127.0.0.1:${address.port}`,
-      "radar",
-      "star",
-      "--status",
-      "--json",
-    ],
-    {
-      cwd: dataDir,
-      env: {
-        ...process.env,
-        CI: "1",
-        DATA_DIR: dataDir,
-        OMNIROUTE_CLI_SKIP_DEFAULT_DATA_ENV: "1",
-        OMNIROUTE_CLI_SKIP_REPO_ENV: "1",
-        STORAGE_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
-      },
-      timeout: 120_000,
-    }
-  );
-  assert.deepEqual(requests, ["GET /api/radar/status"]);
-  assert.deepEqual(JSON.parse(stdout), state);
-  assert.match(stderr, /Loaded env from/);
+  const binary = path.resolve("bin/omniroute.mjs");
+  const env = {
+    ...process.env,
+    CI: "1",
+    HOME: dataDir,
+    DATA_DIR: dataDir,
+    OMNIROUTE_CLI_SKIP_DEFAULT_DATA_ENV: "1",
+    OMNIROUTE_CLI_SKIP_REPO_ENV: "1",
+    STORAGE_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+  };
+  for (const args of [["status"], ["sync"], ["star", "--status", "--json"]]) {
+    await assert.rejects(
+      promisify(execFile)(
+        process.execPath,
+        [binary, "--base-url", `http://127.0.0.1:${address.port}`, "radar", ...args],
+        { cwd: dataDir, env, timeout: 120_000 }
+      ),
+      (error: { code?: unknown; stderr?: string }) => {
+        assert.equal(error.code, 1);
+        assert.match(
+          error.stderr || "",
+          /^error: (?:too many arguments[^\n]*radar|unknown (?:command ['"]radar['"]|option ['"]--status['"]))/im
+        );
+        return true;
+      }
+    );
+  }
+  assert.deepEqual(requests, []);
 });

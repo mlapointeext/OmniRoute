@@ -2,10 +2,6 @@ import { requireManagementAuth } from "@/lib/api/requireManagementAuth";
 import { createErrorResponseFromUnknown } from "@/lib/api/errorResponse";
 import { getFreeProxyStats } from "@/lib/db/freeProxies";
 import { getAllProviders } from "@/lib/freeProxyProviders";
-import {
-  isFreeProxyAutoSyncEnabled,
-  getFreeProxyAutoSyncIntervalMs,
-} from "@/lib/freeProxyProviders/scheduler";
 
 export async function GET(request: Request) {
   const authError = await requireManagementAuth(request);
@@ -19,8 +15,8 @@ export async function GET(request: Request) {
       enabled: p.isEnabled(),
     }));
     const autoSync = {
-      enabled: isFreeProxyAutoSyncEnabled(),
-      intervalMs: getFreeProxyAutoSyncIntervalMs(),
+      enabled: false,
+      intervalMs: null,
     };
     return Response.json({ stats, providers, autoSync });
   } catch (error) {

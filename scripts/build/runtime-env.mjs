@@ -170,6 +170,7 @@ export function withRuntimePortEnv(env, runtimePorts) {
 
   return {
     ...env,
+    NEXT_TELEMETRY_DISABLED: "1",
     OMNIROUTE_PORT: String(basePort),
     PORT: String(dashboardPort),
     DASHBOARD_PORT: String(dashboardPort),

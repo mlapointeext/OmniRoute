@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 test("Codex apply-local auth route requires management authentication before local writes", () => {
   const content = fs.readFileSync(
@@ -307,7 +309,6 @@ test("management routes sanitize error.message before returning it to clients", 
     "src/app/api/providers/[id]/param-filters/route.ts",
     "src/app/api/sessions/route.ts",
     "src/app/api/storage/health/route.ts",
-    "src/app/api/sync/cloud/route.ts",
     "src/app/api/telemetry/summary/route.ts",
     "src/app/api/translator/history/route.ts",
     "src/app/api/cache/reasoning/route.ts",
@@ -337,6 +338,36 @@ test("management routes sanitize error.message before returning it to clients", 
       `${routePath} must route error.message through sanitizeErrorMessage() or buildErrorBody() — Hard Rule #12`
     );
   }
+});
+
+test("the retired Cloud Sync route returns fixed auth and retirement errors", async (t) => {
+  const originalDataDir = process.env.DATA_DIR;
+  const dataDir = fs.mkdtempSync(join(tmpdir(), "omniroute-retired-cloud-errors-"));
+  process.env.DATA_DIR = dataDir;
+  const { resetDbInstance } = await import("../../src/lib/db/core.ts");
+  t.after(() => {
+    resetDbInstance();
+    if (originalDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = originalDataDir;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const { updateSettings } = await import("../../src/lib/db/settings.ts");
+  const { POST } = await import("../../src/app/api/sync/cloud/route.ts");
+  const request = () => new Request("http://localhost/api/sync/cloud", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "enable", acknowledgeCredentialUpload: true }),
+  });
+  await updateSettings({ setupComplete: true, requireLogin: true, password: "fixture" });
+  const denied = await POST(request());
+  assert.equal(denied.status, 401);
+  assert.deepEqual(await denied.json(), { error: "Unauthorized" });
+
+  await updateSettings({ requireLogin: false, cloudEnabled: true });
+  const retired = await POST(request());
+  assert.equal(retired.status, 410);
+  assert.deepEqual(await retired.json(), { error: "Managed Cloud Sync has been retired." });
 });
 
 test("memory health endpoint requires management authentication", () => {

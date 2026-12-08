@@ -140,7 +140,7 @@ export async function buildNoAuthModelsResponse(
   return NextResponse.json(payload);
 }
 
-function buildLocalCatalogPayload(
+export function buildLocalCatalogPayload(
   providerId: string,
   connectionId: string,
   excludeHidden: boolean,

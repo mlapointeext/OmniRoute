@@ -7,7 +7,7 @@ process.env.INITIAL_PASSWORD = "test-bootstrap-password-for-promotions-summary";
 
 const { GET } = await import("../../src/app/api/free-tier/summary/route.ts");
 const { resetDbInstance } = await import("../../src/lib/db/core.ts");
-const { clearRadarPromotionsCache, setRadarPromotionsCache } =
+const { clearRadarPromotionsCache, getRadarPromotionsCache, setRadarPromotionsCache } =
   await import("../../src/lib/db/radarPromotions.ts");
 const { getActivePromotionsSummary } = await import("../../src/lib/radar/promotions.ts");
 
@@ -62,16 +62,17 @@ test.beforeEach((context) => {
 });
 test.after(() => resetDbInstance());
 
-test("the public summary serves the active promotions from the local cache", async () => {
+test("the public summary leaves legacy promotion rows stored while suppressing the feed", async (t) => {
   seedPromotions();
+  const before = getRadarPromotionsCache();
+  assert.equal(before?.version, VERSION);
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}));
+
   const { activePromotions } = await getSummary();
-  assert.deepEqual(activePromotions, {
-    tokens: 2_000_000,
-    count: 1,
-    nextExpiry: END,
-    asOf: NOW,
-  });
-  assert.deepEqual(activePromotions, getActivePromotionsSummary());
+  assert.equal(activePromotions, null);
+  assert.equal(getActivePromotionsSummary(), null);
+  assert.deepEqual(getRadarPromotionsCache(), before);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("cached promotions leave the recurring, row-sum and social-gated totals unchanged", async () => {

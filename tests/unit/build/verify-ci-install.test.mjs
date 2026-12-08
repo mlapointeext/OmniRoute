@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -13,11 +13,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { parse } from "yaml";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const action = parse(readFileSync(join(root, ".github/actions/npm-ci-retry/action.yml"), "utf8"));
-
 const linuxSuffix =
   process.platform === "linux"
     ? process.report.getReport().header.glibcVersionRuntime
@@ -81,25 +78,15 @@ function probe(
       writeFileSync(join(dir, "index.js"), source);
     }
     const script = join(root, "scripts/ci/verify-ci-install.mjs");
-    if (existsSync(script)) {
-      const destination = join(fixture, "scripts/ci/verify-ci-install.mjs");
-      mkdirSync(dirname(destination), { recursive: true });
-      cpSync(script, destination);
-    }
+    const destination = join(fixture, "scripts/ci/verify-ci-install.mjs");
+    mkdirSync(dirname(destination), { recursive: true });
+    cpSync(script, destination);
     prepare(fixture);
-    // A composite executes each run block in its own shell. After npm returns
-    // zero, run its real admission probe; without one the install is admitted.
-    const verification = action.runs.steps.find((step) => step.id === "verify-install");
-    assert.equal(verification?.if, undefined, "native verification also covers cache hits");
-    return spawnSync(
-      "bash",
-      ["--noprofile", "--norc", "-eo", "pipefail", "-c", verification?.run ?? "exit 0"],
-      {
-        cwd: fixture,
-        encoding: "utf8",
-        timeout: 15000,
-      }
-    );
+    return spawnSync(process.execPath, [realpathSync(destination)], {
+      cwd: fixture,
+      encoding: "utf8",
+      timeout: 15000,
+    });
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

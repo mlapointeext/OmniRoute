@@ -12,12 +12,11 @@ test("costs section exists in SIDEBAR_SECTIONS", () => {
   assert.ok(section, "costs section must exist");
 });
 
-test("costs section has exactly 7 items in the correct order", () => {
+test("costs section keeps the non-Radar items in order", () => {
   const section = findSection("costs");
   assert.ok(section, "costs section must exist");
 
   const items = sidebarVisibility.getSectionItems(section);
-  assert.equal(items.length, 7, "costs section must have 7 items");
 
   const itemIds = items.map((i) => i.id);
   assert.deepEqual(itemIds, [
@@ -27,7 +26,6 @@ test("costs section has exactly 7 items in the correct order", () => {
     "costs-budget",
     "costs-free-tiers",
     "free-provider-rankings",
-    "radar",
   ]);
 });
 
@@ -45,7 +43,6 @@ test("costs section items have correct hrefs", () => {
     { id: "costs-budget", href: "/dashboard/costs/budget" },
     { id: "costs-free-tiers", href: "/dashboard/free-tiers" },
     { id: "free-provider-rankings", href: "/dashboard/free-provider-rankings" },
-    { id: "radar", href: "/dashboard/radar" },
   ]);
 });
 
@@ -100,74 +97,29 @@ test("costs section titleKey is costsSection", () => {
   assert.equal(section.titleFallback, "Costs");
 });
 
-// ---------------------------------------------------------------------------
-// FIX 5 — the "radar" sidebar item must be gated on the RADAR_ENABLED feature
-// flag (Sidebar.tsx has no built-in feature-flag awareness, so the item
-// definition carries an opt-in `featureFlagKey`, and a small pure filter
-// helper decides visibility given a resolved flags map).
-// ---------------------------------------------------------------------------
-
-test("FIX5: radar item declares featureFlagKey RADAR_ENABLED", () => {
+test("Costs shows bundled free tiers and no hosted Radar navigation", () => {
   const section = findSection("costs");
   assert.ok(section, "costs section must exist");
-
-  const radarItem = sidebarVisibility.getSectionItems(section).find((i) => i.id === "radar");
-  assert.ok(radarItem, "radar item must exist in costs section");
-  assert.equal(radarItem.featureFlagKey, "RADAR_ENABLED");
-});
-
-test("FIX5: no other costs-section item declares a featureFlagKey (no regression)", () => {
-  const section = findSection("costs");
-  assert.ok(section, "costs section must exist");
-
-  const otherItems = sidebarVisibility.getSectionItems(section).filter((i) => i.id !== "radar");
-
-  for (const item of otherItems) {
+  const items = sidebarVisibility.getSectionItems(section);
+  assert.ok(items.some((item) => item.href === "/dashboard/free-tiers"));
+  assert.ok(items.every((item) => !item.href?.startsWith("/dashboard/radar")));
+  for (const item of items) {
+    assert.equal(item.featureFlagKey, undefined, `${item.id} must not be flag-gated`);
     assert.equal(
-      item.featureFlagKey,
-      undefined,
-      `${item.id} must not be flag-gated (unexpected regression)`
+      sidebarVisibility.isSidebarItemVisibleForFlags(item, { RADAR_ENABLED: false }),
+      true
     );
   }
 });
 
-test("FIX5: isSidebarItemVisibleForFlags — flag off => item hidden", () => {
+test("generic sidebar visibility still honors a flag when a caller supplies one", () => {
   const section = findSection("costs");
   assert.ok(section, "costs section must exist");
-  const radarItem = sidebarVisibility.getSectionItems(section).find((i) => i.id === "radar")!;
+  const costs = sidebarVisibility.getSectionItems(section).find((item) => item.id === "costs");
+  assert.ok(costs);
+  const fixture = { ...costs, featureFlagKey: "RADAR_ENABLED" as const };
 
-  assert.equal(
-    sidebarVisibility.isSidebarItemVisibleForFlags(radarItem, { RADAR_ENABLED: false }),
-    false
-  );
-});
-
-test("FIX5: isSidebarItemVisibleForFlags — flag on => item visible", () => {
-  const section = findSection("costs");
-  assert.ok(section, "costs section must exist");
-  const radarItem = sidebarVisibility.getSectionItems(section).find((i) => i.id === "radar")!;
-
-  assert.equal(
-    sidebarVisibility.isSidebarItemVisibleForFlags(radarItem, { RADAR_ENABLED: true }),
-    true
-  );
-});
-
-test("FIX5: isSidebarItemVisibleForFlags — flag unknown (not yet loaded) fails open => visible", () => {
-  const section = findSection("costs");
-  assert.ok(section, "costs section must exist");
-  const radarItem = sidebarVisibility.getSectionItems(section).find((i) => i.id === "radar")!;
-
-  assert.equal(sidebarVisibility.isSidebarItemVisibleForFlags(radarItem, {}), true);
-});
-
-test("FIX5: isSidebarItemVisibleForFlags — items without featureFlagKey are always visible", () => {
-  const section = findSection("costs");
-  assert.ok(section, "costs section must exist");
-  const costsItem = sidebarVisibility.getSectionItems(section).find((i) => i.id === "costs")!;
-
-  assert.equal(
-    sidebarVisibility.isSidebarItemVisibleForFlags(costsItem, { RADAR_ENABLED: false }),
-    true
-  );
+  assert.equal(sidebarVisibility.isSidebarItemVisibleForFlags(fixture, {}), true);
+  assert.equal(sidebarVisibility.isSidebarItemVisibleForFlags(fixture, { RADAR_ENABLED: false }), false);
+  assert.equal(sidebarVisibility.isSidebarItemVisibleForFlags(fixture, { RADAR_ENABLED: true }), true);
 });

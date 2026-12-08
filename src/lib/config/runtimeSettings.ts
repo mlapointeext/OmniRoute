@@ -12,7 +12,6 @@ import {
   type OperatorProviderErrorDefault,
   type OperatorProviderErrorRule,
 } from "@omniroute/open-sse/config/providerErrorRules.ts";
-import { isAutomatedTestProcess } from "@/shared/utils/testProcess";
 import { isSpawnCapableBypassPrefix } from "@/shared/constants/spawnCapablePrefixes";
 import {
   normalizeCliVersionOverrides,
@@ -32,7 +31,6 @@ export type RuntimeReloadSection =
   | "healthCheckLogs"
   | "thoughtSignature"
   | "antigravityCredits"
-  | "modelsDevSync"
   | "corsOrigins"
   | "ccBridgeTransforms"
   | "systemTransforms"
@@ -62,8 +60,6 @@ interface RuntimeSettingsSnapshot {
   antigravityCreditsMode: CreditsMode | null;
   usageTokenBuffer: unknown;
   hideHealthCheckLogs: boolean;
-  modelsDevSyncEnabled: boolean;
-  modelsDevSyncInterval: number | null;
   corsOrigins: string;
   ccBridgeTransforms: unknown;
   systemTransforms: unknown;
@@ -96,8 +92,6 @@ const DEFAULT_RUNTIME_SETTINGS_SNAPSHOT: RuntimeSettingsSnapshot = {
   antigravityCreditsMode: null,
   usageTokenBuffer: null,
   hideHealthCheckLogs: false,
-  modelsDevSyncEnabled: false,
-  modelsDevSyncInterval: null,
   corsOrigins: "",
   ccBridgeTransforms: null,
   systemTransforms: null,
@@ -137,10 +131,6 @@ function setCurrentAuthzBypass(snapshot: AuthzBypassSnapshot): void {
   _authzBypassStore[AUTHZ_BYPASS_GLOBAL_KEY] = snapshot;
 }
 
-function isTruthyEnvFlag(value: string | undefined): boolean {
-  if (typeof value !== "string") return false;
-  return new Set(["1", "true", "yes", "on"]).has(value.trim().toLowerCase());
-}
 
 function toRecord(value: unknown): JsonRecord {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonRecord) : {};
@@ -268,14 +258,7 @@ function normalizeBackgroundDegradation(value: unknown): JsonRecord | null {
   };
 }
 
-function normalizeNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
+
 
 function normalizePayloadRules(value: unknown): unknown {
   return parseStoredJson(value, "payloadRules");
@@ -342,8 +325,6 @@ export function buildRuntimeSettingsSnapshot(
     antigravityCreditsMode: normalizeAntigravityCreditsOverride(settings.antigravityCreditsMode),
     usageTokenBuffer: settings.usageTokenBuffer ?? null,
     hideHealthCheckLogs: settings.hideHealthCheckLogs === true,
-    modelsDevSyncEnabled: settings.modelsDevSyncEnabled === true,
-    modelsDevSyncInterval: normalizeNumber(settings.modelsDevSyncInterval),
     corsOrigins: typeof settings.corsOrigins === "string" ? settings.corsOrigins : "",
     ccBridgeTransforms: parseStoredJson(settings.ccBridgeTransforms, "ccBridgeTransforms"),
     systemTransforms: parseStoredJson(settings.systemTransforms, "systemTransforms"),
@@ -498,55 +479,6 @@ async function applySystemPromptSection(systemPrompt: unknown) {
   }
 }
 
-async function applyModelsDevSyncSection(
-  previousSnapshot: RuntimeSettingsSnapshot,
-  currentSnapshot: RuntimeSettingsSnapshot,
-  force: boolean
-) {
-  const {
-    startPeriodicSync,
-    stopPeriodicSync,
-    isModelsDevSyncEnvDisabled,
-    isModelsDevSyncEnvForcedOn,
-  } = await import("@/lib/modelsDevSync");
-  const skipBackgroundSyncInTests =
-    (isAutomatedTestProcess() && process.env.OMNIROUTE_ENABLE_RUNTIME_BACKGROUND_TASKS !== "1") ||
-    isTruthyEnvFlag(process.env.OMNIROUTE_DISABLE_BACKGROUND_SERVICES);
-
-  if (skipBackgroundSyncInTests || isModelsDevSyncEnvDisabled()) {
-    stopPeriodicSync();
-    return;
-  }
-
-  const wasEnabled = previousSnapshot.modelsDevSyncEnabled === true;
-  const isEnabled = isModelsDevSyncEnvForcedOn() || currentSnapshot.modelsDevSyncEnabled === true;
-  const intervalChanged =
-    previousSnapshot.modelsDevSyncInterval !== currentSnapshot.modelsDevSyncInterval;
-
-  if (!isEnabled) {
-    if (wasEnabled || force) {
-      stopPeriodicSync();
-    }
-    return;
-  }
-
-  if (force) {
-    stopPeriodicSync();
-    startPeriodicSync(currentSnapshot.modelsDevSyncInterval || undefined);
-    return;
-  }
-
-  if (!wasEnabled) {
-    startPeriodicSync(currentSnapshot.modelsDevSyncInterval || undefined);
-    return;
-  }
-
-  if (intervalChanged) {
-    stopPeriodicSync();
-    startPeriodicSync(currentSnapshot.modelsDevSyncInterval || undefined);
-  }
-}
-
 function applyAntigravityCreditsSection(
   settings: JsonRecord,
   currentMode: CreditsMode | null,
@@ -647,16 +579,6 @@ export async function applyRuntimeSettings(
   ) {
     await applyThoughtSignatureSection(currentSnapshot.antigravitySignatureCacheMode);
     markChanged("thoughtSignature");
-  }
-
-  if (
-    force ||
-    (hasBootstrappedSnapshot &&
-      (currentSnapshot.modelsDevSyncEnabled !== previousSnapshot.modelsDevSyncEnabled ||
-        currentSnapshot.modelsDevSyncInterval !== previousSnapshot.modelsDevSyncInterval))
-  ) {
-    await applyModelsDevSyncSection(previousSnapshot, currentSnapshot, force);
-    markChanged("modelsDevSync");
   }
 
   if (force || hasChanged(currentSnapshot.corsOrigins, previousSnapshot.corsOrigins)) {

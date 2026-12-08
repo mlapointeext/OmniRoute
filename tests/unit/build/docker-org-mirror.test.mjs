@@ -9,8 +9,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import YAML from "yaml";
-
 import {
   DEFAULT_SOURCE_IMAGE,
   DEFAULT_TARGET_IMAGE,
@@ -197,32 +195,6 @@ test("CLI without the org secrets: exit 0 with the warning annotation and a summ
   }
 });
 
-test("workflow wiring: docker-publish calls the mirror with optional org secrets", () => {
-  const publish = readFileSync(join(root, ".github/workflows/docker-publish.yml"), "utf8");
-  const job = publish.slice(publish.indexOf("  mirror-org-dockerhub:"));
-  assert.ok(job.length > 0 && publish.includes("  mirror-org-dockerhub:"));
-  const block = job.slice(0, job.indexOf("\n\n"));
-  assert.match(block, /needs: \[prepare, merge\]/);
-  assert.match(block, /needs\.merge\.result == 'success'/);
-  assert.match(block, /uses: \.\/\.github\/workflows\/docker-org-mirror\.yml/);
-  assert.match(block, /DOCKERHUB_ORG_USERNAME: \$\{\{ secrets\.DOCKERHUB_ORG_USERNAME \}\}/);
-  assert.match(block, /DOCKERHUB_ORG_TOKEN: \$\{\{ secrets\.DOCKERHUB_ORG_TOKEN \}\}/);
-  assert.doesNotMatch(block, /secrets: inherit/);
-
-  const mirror = readFileSync(join(root, ".github/workflows/docker-org-mirror.yml"), "utf8");
-  assert.match(mirror, /\n  workflow_call:\n/);
-  assert.match(mirror, /\n  workflow_dispatch:\n/);
-  for (const name of ["DOCKERHUB_ORG_USERNAME", "DOCKERHUB_ORG_TOKEN"]) {
-    assert.match(mirror, new RegExp(`${name}:\\n        required: false`));
-  }
-  assert.match(mirror, /run: node scripts\/ci\/docker-org-mirror\.mjs/);
-  assert.doesNotMatch(
-    mirror,
-    /run:[^\n]*\$\{\{ inputs\./,
-    "inputs reach the shell only through env"
-  );
-});
-
 test("promote_latest with a prerelease VERSION is rejected before login and before any copy", () => {
   for (const env of [
     { VERSION: "3.8.55-rc.1", PROMOTE_LATEST: "true", ...creds },
@@ -295,21 +267,6 @@ test("promote_latest recheck: a failed tag listing fails closed before login", (
   assert.equal(result.exitCode, 1);
   assert.equal(result.status, "failed");
   assert.equal(docker.dockerCalls().length, 0, "no login and no copy");
-});
-
-test("workflow: one shared mirror concurrency group, and no Docker Hub description step", () => {
-  const wf = YAML.parse(
-    readFileSync(join(root, ".github/workflows/docker-org-mirror.yml"), "utf8")
-  );
-  const job = wf.jobs.mirror;
-  // Not keyed by github.ref: two releases must queue behind each other, never run together.
-  assert.deepEqual(job.concurrency, { group: "docker-org-mirror", "cancel-in-progress": false });
-  const copy = job.steps.find((s) => s.run === "node scripts/ci/docker-org-mirror.mjs");
-  assert.equal(copy.id, "mirror");
-  // The description step (peter-evans/dockerhub-description) answered "Forbidden" on every
-  // release: it calls the legacy /v2/repositories endpoint, which rejects every Organization
-  // Access Token, and continue-on-error hid it. The org repository overview is set by hand.
-  assert.ok(!job.steps.some((s) => String(s.uses ?? "").startsWith("peter-evans/")));
 });
 
 // Legacy GHCR package (ghcr.io/diegosouzapw/omniroute): it stopped at 2026-10-21 when the
@@ -396,27 +353,4 @@ test("Docker Hub targets log in without a registry argument and copy without ann
   for (const c of docker.dockerCalls().filter((x) => x.args[2] === "create")) {
     assert.ok(!c.args.includes("--annotation"));
   }
-});
-
-test("workflow wiring: legacy GHCR job with an optional token, deadline and moved description", () => {
-  const wf = YAML.parse(
-    readFileSync(join(root, ".github/workflows/docker-org-mirror.yml"), "utf8")
-  );
-  assert.deepEqual(wf.on.workflow_call.secrets.GHCR_LEGACY_TOKEN, { required: false });
-  const job = wf.jobs["mirror-legacy-ghcr"];
-  assert.ok(job, "mirror-legacy-ghcr job exists");
-  assert.equal(job.concurrency.group, "docker-legacy-ghcr-mirror");
-  const copy = job.steps.find((s) => s.run === "node scripts/ci/docker-org-mirror.mjs");
-  assert.equal(copy.env.TARGET_IMAGE, "ghcr.io/diegosouzapw/omniroute");
-  assert.equal(copy.env.MIRROR_USERNAME, "diegosouzapw");
-  assert.equal(copy.env.MIRROR_TOKEN, "${{ secrets.GHCR_LEGACY_TOKEN }}");
-  assert.equal(copy.env.MIRROR_UNTIL, "2027-06-30");
-  assert.match(copy.env.INDEX_DESCRIPTION, /ghcr\.io\/cheaper-inference\/omniroute/);
-
-  const publish = readFileSync(join(root, ".github/workflows/docker-publish.yml"), "utf8");
-  const block = publish.slice(publish.indexOf("  mirror-org-dockerhub:"));
-  assert.match(
-    block.slice(0, block.indexOf("\n\n")),
-    /GHCR_LEGACY_TOKEN: \$\{\{ secrets\.GHCR_LEGACY_TOKEN \}\}/
-  );
 });

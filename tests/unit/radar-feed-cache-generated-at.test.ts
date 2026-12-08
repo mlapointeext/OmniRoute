@@ -6,7 +6,7 @@
  * install downloaded it — so nothing downstream could tell a recent download
  * from recent data. The referrals cache (migration 142) already persists it;
  * this file is the guard that the catalog cache does too, all the way out to
- * `getRadarCatalog()` and `GET /api/radar/status`.
+ * the catalog merge layer.
  *
  * A cache row written before the migration has no data date. It must read back
  * as null — never the fetch time standing in for it, which is the exact
@@ -19,7 +19,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { SignJWT } from "jose";
 
 // Ephemeral signing key, injected before any Radar module loads so the sync
 // path verifies against it (the fork override documented in RADAR.md).
@@ -47,16 +46,6 @@ const FIXTURE = JSON.parse(
 ) as { generatedAt: string; version: string };
 
 const FETCHED_AT = "2026-08-24T07:00:00.000Z";
-
-async function authCookieHeader(): Promise<string> {
-  const secret = new TextEncoder().encode(process.env.JWT_SECRET);
-  const token = await new SignJWT({ authenticated: true })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime("1h")
-    .sign(secret);
-  return `auth_token=${token}`;
-}
 
 function seed(entry: Partial<Parameters<typeof radarDb.setRadarCache>[0]> = {}): void {
   radarDb.setRadarCache({
@@ -129,91 +118,9 @@ test("getRadarCatalog reports the build date alongside the fetch date", () => {
   radarDb.setRadarOptIn(true);
   seed();
 
-  const { meta } = getRadarCatalog();
+  const { meta } = getRadarCatalog({ getFlag: () => true });
 
   assert.ok(meta, "an active feed must expose its metadata");
   assert.equal(meta.generatedAt, FIXTURE.generatedAt);
   assert.equal(meta.fetchedAt, FETCHED_AT);
-});
-
-test("GET /api/radar/status reports the build date as its own field", async () => {
-  radarDb.setRadarOptIn(true);
-  seed();
-  const { GET } = await import("../../src/app/api/radar/status/route.ts");
-
-  const res = await GET(
-    new Request("http://localhost:20128/api/radar/status", {
-      headers: { cookie: await authCookieHeader() },
-    })
-  );
-  assert.equal(res.status, 200);
-  const body = (await res.json()) as {
-    feeds: { catalog: { version?: string; generatedAt?: string | null; fetchedAt: string } };
-  };
-
-  assert.equal(body.feeds.catalog.generatedAt, FIXTURE.generatedAt);
-  assert.equal(
-    body.feeds.catalog.version,
-    FIXTURE.version,
-    "the build date must not be folded into the version field"
-  );
-});
-
-test("status omits the build date for the caches that never store one", async () => {
-  radarDb.setRadarOptIn(true);
-  seed();
-  // Both must be present in the response, otherwise the assertion below would
-  // pass on an `{ available: false }` stub that carries no field either.
-  radarDb.setRadarOffersCache({
-    version: "2026.08.24.1",
-    tier: "live",
-    payload: JSON.stringify({ offers: [] }),
-    signature: "test-signature",
-    fetchedAt: FETCHED_AT,
-  });
-  radarDb.setRadarIntelCache({
-    version: "2026.08.24.1",
-    tier: "live",
-    payload: JSON.stringify({ intel: {} }),
-    signature: "test-signature",
-    supporterIdentity: "test-identity",
-    fetchedAt: FETCHED_AT,
-  });
-  const { GET } = await import("../../src/app/api/radar/status/route.ts");
-
-  const res = await GET(
-    new Request("http://localhost:20128/api/radar/status", {
-      headers: { cookie: await authCookieHeader() },
-    })
-  );
-  const body = (await res.json()) as {
-    feeds: Record<string, Record<string, unknown>>;
-  };
-
-  // offers and intel are cached without a build date. Reporting null there
-  // would say "unknown", when the truth is that it was never kept.
-  for (const feed of ["offers", "intel"]) {
-    assert.equal(
-      body.feeds[feed].available,
-      true,
-      `${feed} must be cached for this to mean anything`
-    );
-    assert.equal(
-      "generatedAt" in body.feeds[feed],
-      false,
-      `${feed} must not advertise a build date it never stores`
-    );
-  }
-  assert.equal(body.feeds.catalog.generatedAt, FIXTURE.generatedAt);
-});
-
-test.after(() => {
-  core.resetDbInstance();
-  delete process.env.RADAR_ENABLED;
-  delete process.env.INITIAL_PASSWORD;
-  try {
-    fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch {
-    // ignore
-  }
 });

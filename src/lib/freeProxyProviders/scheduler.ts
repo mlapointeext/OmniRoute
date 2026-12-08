@@ -105,7 +105,7 @@ async function computeInitialDelayMs(intervalMs: number): Promise<number> {
   return Math.max(intervalMs - elapsedMs, STARTUP_DELAY_MS);
 }
 
-/** Guarded entrypoint — auto-called at module bottom, matching `proxyHealth/scheduler.ts`. */
+/** Explicit scheduler entrypoint. A stats read has no scheduling side effects. */
 export function initFreeProxyAutoSync(): void {
   if (!isFreeProxyAutoSyncEnabled() || isBuildProcess() || isBackgroundServicesDisabled()) return;
   if (globalThis.__freeProxyAutoSyncInterval || globalThis.__freeProxyAutoSyncStartupTimer) return;
@@ -145,6 +145,3 @@ export function stopFreeProxyAutoSync(): void {
 export async function forceFreeProxySyncCycle(): Promise<void> {
   await runCycle();
 }
-
-// Auto-initialize on first import
-initFreeProxyAutoSync();

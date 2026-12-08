@@ -23,6 +23,27 @@ OpenCode v2 (see [CLI integrations](../guides/CLI-INTEGRATIONS.md) and the
 
 ---
 
+## Use OpenCode as an OmniRoute provider
+
+Use the `opencode-server` provider (alias `ocs`) to route requests **from
+OmniRoute to OpenCode**. Set `OPENCODE_SERVER_URL` or enter the server address in
+the OpenCode Server provider settings. The default is `http://127.0.0.1:4096`.
+For authenticated v2 servers, set `OMNIROUTE_OPENCODE_PROVIDER_PASSWORD` on
+OmniRoute to the value configured on OpenCode with `OPENCODE_PASSWORD`. Set
+`OPENCODE_SERVER_URL` alongside the password to bind it to the intended server.
+Without that URL, the password applies to the default loopback address. A remote
+v2 server requires HTTPS and a password. Start it separately, with an HTTPS
+reverse proxy if necessary. The dashboard can start a local loopback server
+with OpenCode's automatic update and model catalog downloads disabled. Supply
+models in the server configuration when the local catalog does not have them.
+
+Use **Refresh models** on the provider to fetch the available model IDs. A v2
+model can be addressed as `opencode-server/<upstream-provider>/<model-id>`.
+This distinguishes identical model IDs from different upstream providers.
+OpenCode v2.2.7 uses stateless text generation for this surface. SSE clients
+receive the completed text in one chunk. Use the [agent task API](./CLOUD_AGENT.md)
+for persistent workspace sessions.
+
 ## Path 1 — CLI generator (no npm install)
 
 Recommended for end users. Ships with OmniRoute. Writes `opencode.json` in place.

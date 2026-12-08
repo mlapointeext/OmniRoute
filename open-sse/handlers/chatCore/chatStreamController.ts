@@ -15,6 +15,7 @@ import type { PendingRequestOwner } from "../../utils/pendingRequestCleanup.ts";
 import { STREAM_DISCONNECT_GRACE_PERIOD_MS } from "../../config/constants.ts";
 import type { StreamControllerOptions } from "../../utils/streamControllerTypes.ts";
 import { createStreamController } from "../../utils/streamHandler.ts";
+import { inheritNoReplayDispatch } from "../../utils/noReplayResponse.ts";
 import type { PipelineStreamErrorHandler } from "../../utils/streamFailureFinalization.ts";
 
 type DisconnectEvent = Parameters<NonNullable<StreamControllerOptions["onDisconnect"]>>[0];
@@ -49,7 +50,7 @@ export function createChatStreamController<TScope>({
   clientAbortSignal: AbortSignal | null | undefined;
   allowCompletedToolHandoffGrace: boolean;
 }) {
-  return createStreamController({
+  const controller = createStreamController({
     onDisconnect: (event) => {
       let finalized = false;
       try {
@@ -80,4 +81,6 @@ export function createChatStreamController<TScope>({
     allowCompletedToolHandoffGrace,
     clientDisconnectGracePeriodMs: STREAM_DISCONNECT_GRACE_PERIOD_MS,
   });
+  inheritNoReplayDispatch(clientAbortSignal, controller.signal);
+  return controller;
 }

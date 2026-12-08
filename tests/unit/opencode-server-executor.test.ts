@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import test from "node:test";
 import fs from "node:fs";
 import http from "node:http";
@@ -18,8 +19,10 @@ const { buildServerEnv, isForwardableFileUrl } =
 
 // Every handle must be released or the node:test process never exits: the shared
 // /event stream has a reconnect loop that otherwise keeps retrying a dead fake.
-test.after(() => {
+test.after(async () => {
   executorModule.closeOpencodeServerEventBus();
+  const { waitForCallLogSaves } = await import("../../src/lib/usage/callLogs.ts");
+  await waitForCallLogSaves(10_000);
   core.resetDbInstance();
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -523,11 +526,14 @@ test("opencode-server: the spawned server gets a minimal environment, not proces
     STORAGE_ENCRYPTION_KEY: "storage-key",
     OPENAI_API_KEY: "sk-provider",
     OPENCODE_CONFIG: "/home/op/opencode.json",
+    OPENCODE_DISABLE_AUTOUPDATE: "0",
   });
   assert.deepEqual(env, {
     PATH: "/usr/bin",
     HOME: "/home/op",
     OPENCODE_CONFIG: "/home/op/opencode.json",
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
   });
 });
 
@@ -595,6 +601,8 @@ test("opencode-server: the executor's import graph carries no process API", () =
   for (const rel of [
     "open-sse/executors/opencodeServer.ts",
     "open-sse/services/opencodeServerEndpoint.ts",
+    "open-sse/services/opencodeServerConnection.ts",
+    "open-sse/services/opencodeV2Transport.ts",
     "open-sse/services/opencodeServerEventBus.ts",
     "open-sse/services/opencodeServerSafety.ts",
     "open-sse/services/opencodeServerSettings.ts",
@@ -662,24 +670,40 @@ test("opencode-server: the URL setting is pushed by the runtime-settings applier
 // OpenCode 2.x moved every route under /api/ (Basic auth) and serves the web app's
 // index.html on the legacy paths, so a v1-only executor must recognize it instead of
 // treating that HTML 200 as a healthy server (field test on PR #16995, v2.2.5).
-type FakeRoute = { status: number; type: "json" | "html"; body?: unknown };
+type FakeRoute = {
+  status: number;
+  type: "json" | "html";
+  body?: unknown;
+  location?: string;
+  delayMs?: number;
+};
 
 async function startStaticServer(
-  routes: Record<string, FakeRoute>
+  routes: Record<string, FakeRoute>,
+  authorization?: string
 ): Promise<{ url: string; hits: string[]; close: () => Promise<void> }> {
   const hits: string[] = [];
   const spa: FakeRoute = { status: 200, type: "html" };
   const server = http.createServer((req, res) => {
     const url = (req.url || "/").split("?")[0];
     hits.push(`${req.method} ${url}`);
-    const route = routes[url] ?? spa;
-    if (route.type === "json") {
-      res.writeHead(route.status, { "content-type": "application/json" });
-      res.end(JSON.stringify(route.body ?? {}));
-    } else {
-      res.writeHead(route.status, { "content-type": "text/html; charset=utf-8" });
-      res.end("<!doctype html><html><body><div id=root></div></body></html>");
+    if (authorization && req.headers.authorization !== authorization) {
+      res.writeHead(401, { "content-type": "application/json" }).end("{}");
+      return;
     }
+    const route = routes[url] ?? spa;
+    const reply = () => {
+      if (route.location) res.setHeader("Location", route.location);
+      if (route.type === "json") {
+        res.writeHead(route.status, { "content-type": "application/json" });
+        res.end(JSON.stringify(route.body ?? {}));
+      } else {
+        res.writeHead(route.status, { "content-type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><html><body><div id=root></div></body></html>");
+      }
+    };
+    if (route.delayMs) setTimeout(reply, route.delayMs);
+    else reply();
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address() as AddressInfo;
@@ -733,31 +757,176 @@ test("opencode-server: the health probe tells a v1 server from a v2 one", async 
   }
 });
 
-test("opencode-server: a v2 server is a clear unsupported-version error, never a session call", async () => {
-  const fake = await startStaticServer(V2_API_PROVIDER);
+test("opencode-server: authenticated v2 inference uses text generation without agent sessions", async () => {
+  const fixturePassword = randomBytes(18).toString("hex");
+  const fake = await startStaticServer(
+    {
+      "/api/info": { status: 200, type: "json", body: { version: "2.2.7" } },
+      "/api/model": {
+        status: 200,
+        type: "json",
+        body: { data: [{ id: "test-model", providerID: "test", name: "Fixture" }] },
+      },
+      "/api/experimental/generate/text": {
+        status: 200,
+        type: "json",
+        body: { data: { text: "deterministic answer" } },
+      },
+    },
+    "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
+  );
   process.env.OPENCODE_SERVER_URL = fake.url;
-  executorModule.clearOpencodeServerSettingsCache();
+  process.env.OMNIROUTE_OPENCODE_PROVIDER_PASSWORD = fixturePassword;
   try {
     const executor = new executorModule.OpencodeServerExecutor();
-    const result = await executor.execute({
+    const request = {
+      model: "opencode-server/test-model",
+      body: { messages: [{ role: "user", content: "hi" }] },
+      credentials: {},
+    };
+    const { response } = await executor.execute({ ...request, stream: false });
+    assert.equal(response.status, 200);
+    assert.equal(
+      dig(await response.json(), "choices", 0, "message", "content"),
+      "deterministic answer"
+    );
+
+    const streamed = await executor.execute({ ...request, stream: true });
+    assert.equal(streamed.response.status, 200);
+    assert.match(await streamed.response.text(), /deterministic answer[\s\S]*\[DONE\]/);
+    assert.equal(
+      fake.hits.filter((hit) => hit === "POST /api/experimental/generate/text").length,
+      2
+    );
+    assert.equal(
+      fake.hits.some((hit) => hit.includes("/session")),
+      false
+    );
+  } finally {
+    delete process.env.OMNIROUTE_OPENCODE_PROVIDER_PASSWORD;
+    await fake.close();
+  }
+});
+
+test("opencode-server: explicit dashboard discovery returns selectable, qualified v2 models", async () => {
+  const fake = await startStaticServer({
+    "/api/info": { status: 200, type: "json", body: { version: "2.2.7" } },
+    "/api/model": {
+      status: 200,
+      type: "json",
+      body: {
+        data: [
+          { id: "org/model", providerID: "left", name: "Left" },
+          { id: "org/model", providerID: "right", name: "Right" },
+          { id: "offline", providerID: "left", enabled: false },
+        ],
+      },
+    },
+  });
+  process.env.OPENCODE_SERVER_URL = fake.url;
+  try {
+    const { GET } = await import("../../src/app/api/providers/[id]/models/route.ts");
+    const route = "http://localhost:20128/api/providers/opencode-server/models";
+    const initial = await GET(new Request(route), { params: { id: "opencode-server" } });
+    assert.equal(initial.status, 200);
+    assert.deepEqual(fake.hits, [], "plain dashboard render must not probe OpenCode");
+
+    const response = await GET(new Request(route + "?refresh=true"), {
+      params: { id: "opencode-server" },
+    });
+    assert.equal(response.status, 200);
+    const models = (await response.json()).models as Array<{ id: string }>;
+    assert.deepEqual(
+      models.map(({ id }) => id),
+      ["left/org/model", "right/org/model"]
+    );
+  } finally {
+    await fake.close();
+  }
+});
+
+test("opencode-server: v2 authorization failure stops before generation", async () => {
+  const fake = await startStaticServer({
+    "/api/info": { status: 401, type: "json", body: { message: "private response" } },
+    ...V2_API_PROVIDER,
+  });
+  process.env.OPENCODE_SERVER_URL = fake.url;
+  try {
+    const result = await new executorModule.OpencodeServerExecutor().execute({
       model: "opencode-server/test-model",
       body: { messages: [{ role: "user", content: "hi" }] },
       stream: false,
       credentials: {},
     });
-    assert.equal(result.response.status, 501);
-    const payload = (await result.response.json()) as Json;
-    const message = String(dig(payload, "error", "message"));
-    assert.match(message, /unsupported opencode server version/);
-    assert.match(message, /v2/);
-    assert.doesNotMatch(JSON.stringify(payload), /\bat \S+:\d+:\d+|node:internal|Error:/);
-    assert.deepEqual(
-      fake.hits.filter((hit) => /\/session|\/config\/providers/.test(hit)),
-      [],
-      "a v2 server must not receive v1 session or catalog calls"
+    assert.equal(result.response.status, 401);
+    assert.doesNotMatch(await result.response.text(), /private response/);
+    assert.equal(
+      fake.hits.some((hit) => hit.startsWith("POST ")),
+      false
     );
   } finally {
     await fake.close();
+  }
+});
+
+test("opencode-server: transport refuses a cross-origin redirect during authenticated inference", async () => {
+  const other = await startStaticServer({});
+  const upstream = await startStaticServer({
+    "/api/redirect": { status: 307, type: "json", location: other.url + "/api/redirect" },
+  });
+  try {
+    const { createOpencodeV2Transport } =
+      await import("../../open-sse/services/opencodeV2Transport.ts");
+    const transport = createOpencodeV2Transport(upstream.url, randomBytes(18).toString("hex"));
+    await assert.rejects(transport.request("/api/redirect"), { status: 503 });
+    assert.deepEqual(other.hits, []);
+    assert.deepEqual(upstream.hits, ["GET /api/redirect"]);
+    assert.throws(
+      () => createOpencodeV2Transport("http://opencode.example", randomBytes(18).toString("hex")),
+      {
+        status: 503,
+      }
+    );
+  } finally {
+    await upstream.close();
+    await other.close();
+  }
+});
+
+test("opencode-server: a connection lost after prompt submission does not replay the POST", async () => {
+  let prompts = 0;
+  const upstream = http.createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      prompts++;
+      response.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const originalFetch = globalThis.fetch;
+  try {
+    const { createOpencodeV2Transport } =
+      await import("../../open-sse/services/opencodeV2Transport.ts");
+    // Reproduce the generic outbound client's recovery on a transport failure.
+    globalThis.fetch = async (input, init) => {
+      try {
+        return await originalFetch(input, init);
+      } catch {
+        return originalFetch(input, init);
+      }
+    };
+    await assert.rejects(
+      createOpencodeV2Transport(baseUrl).request("/api/session/fixture/prompt", {
+        method: "POST",
+        body: { text: "submit once" },
+      }),
+      { status: 503 }
+    );
+    assert.equal(prompts, 1, "the server consumed the body of exactly one request");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
 
@@ -854,5 +1023,450 @@ test("opencode-server: a session.error during a streamed turn ends in an SSE err
   } finally {
     delete process.env.OPENCODE_SERVER_TIMEOUT_MS;
     await fake.close();
+  }
+});
+
+test("opencode-server: v2 rejects mixed text and unsupported content before generation", async () => {
+  const fake = await startStaticServer({
+    "/api/info": { status: 200, type: "json", body: { version: "2.2.7" } },
+    "/api/model": {
+      status: 200,
+      type: "json",
+      body: { data: [{ id: "test-model", providerID: "test", name: "Fixture" }] },
+    },
+    "/api/experimental/generate/text": {
+      status: 200,
+      type: "json",
+      body: { data: { text: "should never generate" } },
+    },
+  });
+  process.env.OPENCODE_SERVER_URL = fake.url;
+  const executor = new executorModule.OpencodeServerExecutor();
+  try {
+    for (const [name, body] of [
+      [
+        "inline Responses file",
+        {
+          input: [
+            {
+              role: "user",
+              content: [
+                { type: "input_text", text: "Read this" },
+                {
+                  type: "input_file",
+                  file_data: "data:application/pdf;base64,ZmFrZQ==",
+                  filename: "example.pdf",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        "referenced Responses file",
+        {
+          input: [
+            {
+              role: "user",
+              content: [
+                { type: "input_text", text: "Read this" },
+                { type: "input_file", file_id: "file_fixture" },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        "Chat audio",
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "Listen to this" },
+                { type: "input_audio", input_audio: { data: "ZmFrZQ==", format: "wav" } },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        "translated Chat file",
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "Read this" },
+                { type: "file", file: { file_id: "file_fixture" } },
+              ],
+            },
+          ],
+        },
+      ],
+      [
+        "filtered image URL",
+        {
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "Look at this" },
+                { type: "image_url", image_url: { url: "http://127.0.0.1/example.png" } },
+              ],
+            },
+          ],
+        },
+      ],
+    ] as const) {
+      const { response } = await executor.execute({
+        model: "opencode-server/test-model",
+        body,
+        stream: false,
+        credentials: {},
+      });
+      assert.equal(response.status, 400, name);
+      assert.match(await response.text(), /accepts text input only/);
+    }
+    assert.equal(fake.hits.filter((hit) => hit.startsWith("POST ")).length, 0);
+  } finally {
+    await fake.close();
+  }
+});
+
+for (const wireFormat of ["chat", "responses"] as const) {
+  test(`opencode-server: a v2 ${wireFormat} generation error survives stream recovery without replay`, async () => {
+    const { createRecoverableStream } = await import("../../open-sse/services/streamRecovery.ts");
+    const fake = await startStaticServer({
+      "/api/info": { status: 200, type: "json", body: { version: "2.2.7" } },
+      "/api/model": {
+        status: 200,
+        type: "json",
+        body: { data: [{ id: "test-model", providerID: "test", name: "Fixture" }] },
+      },
+      "/api/experimental/generate/text": {
+        status: 503,
+        type: "json",
+        body: { error: "fixture-internal-message" },
+      },
+    });
+    process.env.OPENCODE_SERVER_URL = fake.url;
+    const executor = new executorModule.OpencodeServerExecutor();
+    try {
+      const open = async () => {
+        const { response } = await executor.execute({
+          model: "opencode-server/test-model",
+          body:
+            wireFormat === "responses"
+              ? { input: "Say hello" }
+              : { messages: [{ role: "user", content: "Say hello" }] },
+          stream: true,
+          credentials: {},
+        });
+        assert.equal(response.status, 200);
+        return response.body;
+      };
+      const initial = await open();
+      assert.ok(initial);
+      let finalizeCount = 0;
+      const stream = createRecoverableStream(initial, open, {
+        finalize: () => finalizeCount++,
+        maxEarlyRetries: 1,
+        now: () => 0,
+      });
+      const output = await new Response(stream).text();
+      assert.equal(
+        fake.hits.filter((hit) => hit === "POST /api/experimental/generate/text").length,
+        1,
+        "must not repeat an admitted generation"
+      );
+      assert.equal(finalizeCount, 1);
+      assert.match(output, /OpenCode API returned HTTP 503/);
+      assert.doesNotMatch(
+        output,
+        /fixture-internal-message|response\.completed|"finish_reason":"stop"/
+      );
+      if (wireFormat === "chat") {
+        assert.match(output, /"error":[\s\S]*data: \[DONE\]\n\n$/);
+      } else {
+        assert.match(output, /"type":"response\.failed"/);
+        assert.match(output, /"status":"failed"/);
+      }
+    } finally {
+      await fake.close();
+    }
+  });
+}
+
+test("opencode-server: provider execution does not replay a delayed buffered v2 failure with the watchdog enabled", async () => {
+  const { executeProviderRequest } =
+    await import("../../open-sse/handlers/chatCore/executeProviderRequest.ts");
+  const { resolveResilienceSettings } = await import("../../src/lib/resilience/settings.ts");
+  const fake = await startStaticServer({
+    "/api/info": { status: 200, type: "json", body: { version: "2.2.7" } },
+    "/api/model": {
+      status: 200,
+      type: "json",
+      body: { data: [{ id: "test-model", providerID: "test", name: "Fixture" }] },
+    },
+    "/api/experimental/generate/text": {
+      status: 503,
+      type: "json",
+      body: { error: "fixture-internal-message" },
+      delayMs: 1_200,
+    },
+  });
+  process.env.OPENCODE_SERVER_URL = fake.url;
+  const settings = {
+    resilienceSettings: {
+      streamRecovery: {
+        enabled: true,
+        continueMidStream: true,
+        throughputWatchdog: {
+          enabled: true,
+          warmupMs: 0,
+          windowMs: 1_000,
+          minUsefulBytesPerSecond: 1,
+          minUsefulBytes: 1,
+        },
+      },
+    },
+  };
+  const signal = new AbortController().signal;
+  const model = "test-model";
+  const rawBody = { model, stream: true, messages: [{ role: "user", content: "Say hello" }] };
+  const resilienceSettings = resolveResilienceSettings(settings);
+  assert.equal(resilienceSettings.streamRecovery.throughputWatchdog.enabled, true);
+  try {
+    const { response } = await executeProviderRequest(
+      {
+        agentGoalPolicy: {
+          detected: false,
+          readinessMaxTimeoutMs: 600_000,
+          streamRecoveryEnabled: false,
+        },
+        assertManagedLeaseFence: () => {},
+        buildUpstreamHeadersForExecute: () => ({}),
+        clientRawRequest: { headers: new Headers(), signal },
+        clientResponseFormat: "openai",
+        connectionId: null,
+        correlationId: null,
+        credentials: {},
+        dedupEnabled: false,
+        dedupHash: null,
+        effectiveModel: model,
+        executor: new executorModule.OpencodeServerExecutor(),
+        getExecutionCredentials: () => ({}),
+        getExecutorClientHeaders: () => ({}),
+        isModelScope: () => false,
+        isOpencodeClient: false,
+        log: null,
+        model,
+        onCredentialsRefreshed: null,
+        pendingScope: { id: null, model, provider: "opencode-server", connectionId: null },
+        provider: "opencode-server",
+        providerRequestCapture: { capture: () => {}, body: (fallback: unknown) => fallback },
+        rawBody,
+        recordKeyHealthStatus: () => {},
+        requestedModel: model,
+        resilienceSettings,
+        settings,
+        skipUpstreamRetry: false,
+        stream: true,
+        streamController: { signal },
+        targetFormat: "openai",
+        trace: () => {},
+        traceId: "opencode-v2-watchdog",
+        translatedBody: rawBody,
+        trustedEffortContext: {},
+        upstreamStream: true,
+        userAgent: "offline-test",
+      },
+      model
+    );
+    assert.equal(response.status, 200);
+    const output = await response.text();
+    assert.equal(
+      fake.hits.filter((hit) => hit === "POST /api/experimental/generate/text").length,
+      1,
+      "the watchdog must not repeat a buffered generation"
+    );
+    assert.match(output, /OpenCode API returned HTTP 503[\s\S]*\[DONE\]/);
+    assert.doesNotMatch(output, /fixture-internal-message/);
+  } finally {
+    await fake.close();
+  }
+});
+
+test("opencode-server: chatCore preserves the no-replay outcome only after v2 generation dispatch", async (t) => {
+  const { handleChatCore } = await import("../../open-sse/handlers/chatCore.ts");
+  const { isNoReplayResponse } = await import("../../open-sse/utils/noReplayResponse.ts");
+  const { handleComboChat } = await import("../../open-sse/services/combo.ts");
+  const info: FakeRoute = { status: 200, type: "json", body: { version: "2.2.7" } };
+  const models: FakeRoute = {
+    status: 200,
+    type: "json",
+    body: { data: [{ id: "test-model", providerID: "test", name: "Fixture" }] },
+  };
+  const rejectedGeneration: FakeRoute = {
+    status: 503,
+    type: "json",
+    body: { error: "do-not-expose-this-upstream-detail" },
+  };
+  const generation = "/api/experimental/generate/text";
+  for (const scenario of [
+    {
+      name: "blocking failure after dispatch",
+      status: 503,
+      mark: true,
+      expectedPosts: 1,
+      combo: true,
+    },
+    {
+      name: "request start timeout after dispatch",
+      combo: true,
+      status: 504,
+      mark: true,
+      expectedPosts: 1,
+      timeoutMs: 350,
+      slow: "generation",
+    },
+    {
+      name: "request start timeout before dispatch",
+      combo: true,
+      status: 200,
+      mark: false,
+      expectedPosts: 0,
+      timeoutMs: 350,
+      slow: "model",
+    },
+    {
+      name: "streaming combo preserves delayed winning output",
+      status: 200,
+      mark: true,
+      expectedPosts: 1,
+      stream: true,
+      combo: true,
+      delayedSuccess: true,
+    },
+    {
+      name: "streaming Chat terminal failure",
+      status: 200,
+      mark: true,
+      expectedPosts: 1,
+      stream: true,
+    },
+    {
+      name: "streaming Responses terminal failure",
+      status: 200,
+      mark: true,
+      expectedPosts: 1,
+      stream: true,
+      responses: true,
+    },
+    {
+      name: "streaming empty generation with empty-turn retry enabled",
+      status: 200,
+      mark: true,
+      expectedPosts: 1,
+      stream: true,
+      empty: true,
+    },
+  ]) {
+    await t.test(scenario.name, async () => {
+      const fake = await startStaticServer({
+        "/api/info": info,
+        "/api/model": { ...models, delayMs: scenario.slow === "model" ? 1_000 : undefined },
+        [generation]: {
+          ...(scenario.empty
+            ? {
+                type: "json",
+                status: 200,
+                body: { data: { text: "", reasoning: "fixture thought" } },
+              }
+            : scenario.delayedSuccess
+              ? { type: "json", status: 200, body: { data: { text: "delayed winning output" } } }
+              : rejectedGeneration),
+          delayMs:
+            scenario.slow === "generation" ? 1_000 : scenario.delayedSuccess ? 300 : undefined,
+        },
+      });
+      process.env.OPENCODE_SERVER_URL = fake.url;
+      const model = "test-model";
+      const body = {
+        model: "opencode-server/" + model,
+        stream: scenario.stream === true,
+        ...(scenario.responses
+          ? { input: "Say hello" }
+          : { messages: [{ role: "user", content: "Say hello" }] }),
+      };
+      const previousFlush = process.env.FLUSH_EMPTY_RETRY_ENABLED;
+      if (scenario.empty) process.env.FLUSH_EMPTY_RETRY_ENABLED = "true";
+      const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+      const callChat = (signal?: AbortSignal) =>
+        handleChatCore({
+          body,
+          modelInfo: { provider: "opencode-server", model, extendedContext: false },
+          credentials: {},
+          log,
+          clientRawRequest: {
+            signal,
+            endpoint: scenario.responses ? "/v1/responses" : "/v1/chat/completions",
+            body: structuredClone(body),
+            headers: new Headers({
+              accept: scenario.stream ? "text/event-stream" : "application/json",
+            }),
+          },
+          cachedSettings: {},
+          requestUpstreamStartTimeoutMs: scenario.timeoutMs,
+          skipResourcePressureGuard: true,
+        } as Parameters<typeof handleChatCore>[0]);
+      const targets: string[] = [];
+      try {
+        const response = scenario.combo
+          ? await handleComboChat({
+              body,
+              combo: {
+                name: "opencode-no-replay",
+                strategy: "priority",
+                models: [body.model, "openai/gpt-4o-mini"],
+                config: { maxRetries: 0, retryDelayMs: 0 },
+              },
+              log,
+              settings: {},
+              signal: new AbortController().signal,
+              handleSingleModel: async (_body, targetModel, target) => {
+                targets.push(targetModel);
+                if (targetModel === body.model)
+                  return (await callChat(target?.modelAbortSignal)).response;
+                return Response.json({
+                  choices: [{ message: { content: "fallback completed" }, finish_reason: "stop" }],
+                });
+              },
+            })
+          : (await callChat()).response;
+        const text = await response.text();
+        assert.equal(response.status, scenario.status, text);
+        assert.doesNotMatch(text, /do-not-expose-this-upstream-detail/);
+        assert.equal(
+          fake.hits.filter((hit) => hit === `POST ${generation}`).length,
+          scenario.expectedPosts
+        );
+        if (scenario.combo) {
+          assert.deepEqual(
+            targets,
+            scenario.mark ? [body.model] : [body.model, "openai/gpt-4o-mini"]
+          );
+        }
+        if (scenario.delayedSuccess) assert.match(text, /delayed winning output/);
+        if (scenario.stream && !scenario.empty && !scenario.delayedSuccess)
+          assert.match(text, /OpenCode API returned HTTP 503/);
+        assert.equal(isNoReplayResponse(response), scenario.mark);
+      } finally {
+        if (previousFlush === undefined) delete process.env.FLUSH_EMPTY_RETRY_ENABLED;
+        else process.env.FLUSH_EMPTY_RETRY_ENABLED = previousFlush;
+        await fake.close();
+      }
+    });
   }
 });

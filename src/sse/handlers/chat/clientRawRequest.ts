@@ -9,6 +9,7 @@
  * are unchanged.
  */
 import { mergeAbortSignals } from "@omniroute/open-sse/executors/base.ts";
+import { inheritNoReplayDispatch } from "@omniroute/open-sse/utils/noReplayResponse.ts";
 import { cloneBoundedForLog } from "@omniroute/open-sse/utils/requestLogger.ts";
 import {
   INTERNAL_TEST_HEADER,
@@ -70,7 +71,10 @@ export function resolveDispatchClientRawRequest(
   return {
     ...clientRawRequest,
     signal: clientRawRequest?.signal
-      ? mergeAbortSignals(clientRawRequest.signal, modelAbortSignal)
+      ? inheritNoReplayDispatch(
+          modelAbortSignal,
+          mergeAbortSignals(clientRawRequest.signal, modelAbortSignal)
+        )
       : modelAbortSignal,
   };
 }

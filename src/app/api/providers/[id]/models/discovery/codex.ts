@@ -541,15 +541,17 @@ export async function fetchCodexDiscoveryModels({
   accessToken,
   providerSpecificData,
   fetchImpl,
+  refreshClientVersion = true,
 }: {
   accessToken: string | null;
   providerSpecificData?: Record<string, unknown> | null;
   fetchImpl: CodexModelsFetch;
+  refreshClientVersion?: boolean;
 }): Promise<{ models: CodexDiscoveryModel[]; failure?: DiscoveryFailure }> {
   if (!accessToken) return { models: [], failure: { code: "NO_CREDENTIAL" } };
 
   try {
-    await refreshCodexClientVersion(fetchImpl);
+    if (refreshClientVersion) await refreshCodexClientVersion(fetchImpl);
     const workspaceId =
       toNonEmptyString(providerSpecificData?.workspaceId) ||
       toNonEmptyString(providerSpecificData?.chatgptAccountId) ||

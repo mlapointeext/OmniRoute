@@ -36,7 +36,6 @@ import Icon from "./Icon";
 import Button from "./Button";
 import Input from "./Input";
 import Modal, { ConfirmModal } from "./Modal";
-import CloudSyncStatus from "./CloudSyncStatus";
 import { useTranslations } from "next-intl";
 import {
   HIDDEN_SIDEBAR_GROUP_LABELS_SETTING_KEY,
@@ -78,7 +77,6 @@ export function useSidebarSide(): "left" | "right" {
   );
 }
 
-const isE2EMode = process.env.NEXT_PUBLIC_OMNIROUTE_E2E_MODE === "1";
 const DEFAULT_EXPANDED: SidebarSectionId = "omni-proxy";
 const EXPANDED_SECTIONS_KEY = "sidebar-expanded-sections";
 const PINNED_SECTIONS_KEY = "sidebar-pinned-sections";
@@ -759,7 +757,6 @@ export default function Sidebar({ isMacElectron = false }: SidebarProps) {
           paddingBottom: isMacElectron ? "calc(0.5rem + var(--desktop-safe-bottom))" : undefined,
         }}
       >
-        {!isE2EMode && <CloudSyncStatus collapsed={collapsed} />}
         {/* One full-width row per action: side by side, "Shutdown" truncated at the 16 rem width
             (and longer locales truncate both). */}
         <div className="flex flex-col gap-1">

@@ -7,6 +7,7 @@ import {
   getAllCloudAgentTasks,
   getCloudAgentTasksByProvider,
   getCloudAgentTasksByStatus,
+  getCloudAgentTaskById,
   deleteCloudAgentTask,
 } from "@/lib/cloudAgent/db";
 import {
@@ -15,6 +16,13 @@ import {
   requireCloudAgentManagementAuth,
   serializeCloudAgentTask,
 } from "@/lib/cloudAgent/api";
+import { OPENCODE_TASK_PROVIDER, OpencodeTaskError } from "@/lib/cloudAgent/agents/opencodeV2";
+import {
+  canListOpenCodeTasks,
+  handleOpenCodeTask,
+  openCodeTaskErrorResponse,
+  requireOpenCodeTaskOperator,
+} from "@/lib/cloudAgent/opencodeTaskApi";
 import { CreateCloudAgentTaskSchema } from "@/lib/cloudAgent/types";
 import pino from "pino";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error";
@@ -43,13 +51,21 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status");
     const limit = getLimit(searchParams.get("limit"));
 
+    const includeOpenCode = await canListOpenCodeTasks(request);
     let tasks: CloudAgentTaskRow[];
     if (providerId) {
-      tasks = getCloudAgentTasksByProvider(providerId, limit);
+      tasks =
+        providerId === OPENCODE_TASK_PROVIDER && !includeOpenCode
+          ? []
+          : getCloudAgentTasksByProvider(providerId, limit);
     } else if (status) {
-      tasks = getCloudAgentTasksByStatus(status, limit);
+      tasks = getCloudAgentTasksByStatus(
+        status,
+        limit,
+        includeOpenCode ? null : OPENCODE_TASK_PROVIDER
+      );
     } else {
-      tasks = getAllCloudAgentTasks(limit);
+      tasks = getAllCloudAgentTasks(limit, includeOpenCode ? null : OPENCODE_TASK_PROVIDER);
     }
 
     return NextResponse.json(
@@ -75,7 +91,16 @@ export async function POST(request: NextRequest) {
     const authError = await requireCloudAgentManagementAuth(request);
     if (authError) return authError;
 
-    const body = await request.json();
+    const body: unknown = await request.json();
+    if (
+      body &&
+      typeof body === "object" &&
+      "providerId" in body &&
+      body.providerId === OPENCODE_TASK_PROVIDER
+    ) {
+      const operatorError = await requireOpenCodeTaskOperator(request, "create");
+      if (operatorError) return operatorError;
+    }
     const validation = CreateCloudAgentTaskSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
@@ -88,6 +113,12 @@ export async function POST(request: NextRequest) {
 
     const agent = getAgent(validated.providerId);
     if (!agent) {
+      if (validated.providerId === OPENCODE_TASK_PROVIDER) {
+        return openCodeTaskErrorResponse(
+          request,
+          new OpencodeTaskError(503, "OpenCode agent tasks are not configured")
+        );
+      }
       return NextResponse.json(
         { error: `Unknown provider: ${validated.providerId}` },
         { status: 400, headers: getCloudAgentCorsHeaders(request) }
@@ -104,6 +135,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    createCloudAgentTaskTable();
     const task = await agent.createTask(
       {
         prompt: validated.prompt,
@@ -113,7 +145,6 @@ export async function POST(request: NextRequest) {
       credentials
     );
 
-    createCloudAgentTaskTable();
     insertCloudAgentTask({
       id: task.id,
       provider_id: task.providerId,
@@ -121,14 +152,19 @@ export async function POST(request: NextRequest) {
       status: task.status,
       prompt: task.prompt,
       source: JSON.stringify(task.source),
-      options: JSON.stringify(task.options),
+      options: JSON.stringify(task.opencode ?? task.options),
       result: null,
       activities: JSON.stringify(task.activities),
-      error: null,
+      error: task.opencode?.pendingHash
+        ? "OpenCode prompt admission is unconfirmed. Retry the same message to confirm it."
+        : null,
       created_at: task.createdAt,
       updated_at: task.updatedAt,
       completed_at: null,
     });
+    if (task.providerId === OPENCODE_TASK_PROVIDER) {
+      return await handleOpenCodeTask(request, task.id, { action: "start", message: task.prompt });
+    }
 
     return NextResponse.json(
       {
@@ -146,6 +182,7 @@ export async function POST(request: NextRequest) {
       { status: 201, headers: getCloudAgentCorsHeaders(request) }
     );
   } catch (error) {
+    if (error instanceof OpencodeTaskError) return openCodeTaskErrorResponse(request, error);
     logger.error({ err: error }, "Failed to create cloud agent task");
     return NextResponse.json(
       {
@@ -175,6 +212,9 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
+    if (getCloudAgentTaskById(taskId)?.provider_id === OPENCODE_TASK_PROVIDER) {
+      return await handleOpenCodeTask(request, taskId, { action: "delete" });
+    }
     deleteCloudAgentTask(taskId);
 
     return NextResponse.json({ success: true }, { headers: getCloudAgentCorsHeaders(request) });

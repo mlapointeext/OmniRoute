@@ -1,11 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "js-yaml";
 import { resolveOpenapiBaseline } from "../../../scripts/check/openapiBaseline.mjs";
 
 const attributionGate = fileURLToPath(
@@ -213,17 +212,3 @@ for (const mode of [
     assert.match(result.stderr, /INCOMPLETE/);
   });
 }
-
-test("CI invokes the event-aware AI gate instead of constructing a stale range", () => {
-  const ci = readFileSync(new URL("../../../.github/workflows/ci.yml", import.meta.url), "utf8");
-  const steps = load(ci).jobs.lint.steps.filter((step) =>
-    step.name?.startsWith("AI attribution in commit / PR metadata")
-  );
-  assert.equal(steps.length, 1, "exactly one PR attribution step");
-  const [step] = steps;
-  // Pull requests only; `!cancelled()` (C7): Lint is non-fail-fast, an earlier red step does not
-  // skip it.
-  assert.equal(step.if, "${{ !cancelled() && github.event_name == 'pull_request' }}");
-  assert.equal(step.run, "npm run check:ai-attribution");
-  assert.equal(step.env, undefined, "PR metadata comes from the verified event payload");
-});

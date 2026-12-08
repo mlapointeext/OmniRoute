@@ -507,8 +507,7 @@ export async function updateSettings(
 }
 
 export async function isCloudEnabled() {
-  const settings = await getSettings();
-  return settings.cloudEnabled === true;
+  return false;
 }
 
 // ──────────────── Proxy Config ────────────────

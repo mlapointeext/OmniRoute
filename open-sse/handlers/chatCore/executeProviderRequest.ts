@@ -11,6 +11,11 @@ import type {
  */
 import { markEmptyTurnExecution, inheritEmptyTurnPolicy } from "../../utils/emptyTurnPolicy.ts";
 import { noteUpstreamDispatch } from "../../utils/proxyFetch.ts";
+import {
+  inheritNoReplayResponse,
+  isNoReplayResponse,
+  markNoReplayResponse,
+} from "../../utils/noReplayResponse.ts";
 
 import type { BaseExecutor } from "../../executors/base.ts";
 import type { AgentGoalPolicy } from "../../utils/agentGoalPolicy.ts";
@@ -42,7 +47,12 @@ import {
   noteCodexTurnStateProvenance,
   readCodexTurnStateHeader,
 } from "../../config/codexTurnState.ts";
-import { HTTP_STATUS, STREAM_RECOVERY } from "../../config/constants.ts";
+import {
+  HTTP_STATUS,
+  REQUEST_SCOPED_UPSTREAM_TIMEOUT_CODE,
+  STREAM_RECOVERY,
+} from "../../config/constants.ts";
+import { createErrorResult } from "../../utils/error.ts";
 import { parseRetryAfterMs } from "../../services/apiKeyRotator.ts";
 import { readCappedUpstreamRetryAfterMs } from "../../services/upstreamRetryAfter.ts";
 import { createRecoverableStream, makeContinuationBody } from "../../services/streamRecovery.ts";
@@ -465,6 +475,19 @@ export async function executeProviderRequest(
                   requestTimeoutMs: requestUpstreamStartTimeoutMs,
                   signal: streamController.signal,
                   log,
+                  onDispatchedTimeout: (error) => {
+                    const requestScoped =
+                      (error as Error & { code?: string }).code ===
+                      REQUEST_SCOPED_UPSTREAM_TIMEOUT_CODE;
+                    const timeout = createErrorResult(
+                      HTTP_STATUS.GATEWAY_TIMEOUT,
+                      "Upstream generation timed out",
+                      null,
+                      requestScoped ? REQUEST_SCOPED_UPSTREAM_TIMEOUT_CODE : undefined,
+                      requestScoped ? "request_timeout" : "upstream_timeout"
+                    );
+                    return { response: markNoReplayResponse(timeout.response) };
+                  },
                   execute: (signal) =>
                     runWithCapture(providerRequestCapture, () => {
                       noteUpstreamDispatch();
@@ -507,11 +530,14 @@ export async function executeProviderRequest(
               recordAdaptiveConnectionResponse(accountSemaphoreKey, res.response.status);
             }
             bindCodexResponseFence(res.response, ownerFence);
-            res.response = inheritModelAvailabilityEvidence(
+            res.response = inheritNoReplayResponse(
               res.response,
-              inheritCodexResponseFence(
+              inheritModelAvailabilityEvidence(
                 res.response,
-                markEmptyTurnExecution(res.response, res.url, execCreds)
+                inheritCodexResponseFence(
+                  res.response,
+                  markEmptyTurnExecution(res.response, res.url, execCreds)
+                )
               )
             );
             trace("post_executor", { status: res?.response?.status });
@@ -634,11 +660,12 @@ export async function executeProviderRequest(
               // Only engages for a successful (2xx) stream — an error body must never be
               // held or replayed. Setting is read once here from the cached resolved
               // resilience settings; the default path is byte-for-byte unchanged.
+              const allowStreamReplay = !isNoReplayResponse(res.response);
               let streamRecoveryEnabled = false;
               let continueMidStreamEnabled = false;
               let throughputWatchdog =
                 resolveResilienceSettings(null).streamRecovery.throughputWatchdog;
-              if (okStatus) {
+              if (allowStreamReplay) {
                 try {
                   // Reuse the request-consolidated settings read (see line ~2076) — no
                   // second DB/cache hit. Default OFF when the setting is absent.
@@ -730,18 +757,20 @@ export async function executeProviderRequest(
               // Opt-in bounded continuation after a genuine finish_reason "length" (default OFF;
               // returns the stream untouched when the flag is off or the turn is not eligible).
               const guardLength = (source: ReadableStream<Uint8Array>) =>
-                maybeWrapLengthContinuation({
-                  stream: source,
-                  targetFormat,
-                  clientBody: body,
-                  upstreamBody: bodyToSend,
-                  signal: streamController.signal,
-                  reopen: (nextBody, signal) => runUpstreamStream(nextBody, true, signal),
-                  log,
-                });
+                allowStreamReplay
+                  ? maybeWrapLengthContinuation({
+                      stream: source,
+                      targetFormat,
+                      clientBody: body,
+                      upstreamBody: bodyToSend,
+                      signal: streamController.signal,
+                      reopen: (nextBody, signal) => runUpstreamStream(nextBody, true, signal),
+                      log,
+                    })
+                  : source;
 
               let clientBody: ReadableStream<Uint8Array>;
-              if (streamRecoveryEnabled || throughputWatchdog.enabled) {
+              if (allowStreamReplay && (streamRecoveryEnabled || throughputWatchdog.enabled)) {
                 // Mid-stream continuation (Fase 4.4): re-request with the partial text as an
                 // assistant prefill. Gated by its own setting and only for OpenAI-compatible
                 // bodies (makeContinuationBody returns null otherwise).
@@ -795,17 +824,20 @@ export async function executeProviderRequest(
               return {
                 ...res,
                 _executionCredentials: execCreds,
-                response: inheritModelAvailabilityEvidence(
+                response: inheritNoReplayResponse(
                   res.response,
-                  inheritCodexResponseFence(
+                  inheritModelAvailabilityEvidence(
                     res.response,
-                    inheritEmptyTurnPolicy(
+                    inheritCodexResponseFence(
                       res.response,
-                      new Response(clientBody, {
-                        status: res.response.status,
-                        statusText: res.response.statusText,
-                        headers: new Headers(normalizeHeaders(res.response.headers)),
-                      })
+                      inheritEmptyTurnPolicy(
+                        res.response,
+                        new Response(clientBody, {
+                          status: res.response.status,
+                          statusText: res.response.statusText,
+                          headers: new Headers(normalizeHeaders(res.response.headers)),
+                        })
+                      )
                     )
                   )
                 ),
@@ -881,13 +913,16 @@ export async function executeProviderRequest(
 
       return {
         ...rawResult,
-        response: inheritModelAvailabilityEvidence(
+        response: inheritNoReplayResponse(
           rawResult.response,
-          inheritCodexResponseFence(
+          inheritModelAvailabilityEvidence(
             rawResult.response,
-            inheritEmptyTurnPolicy(
+            inheritCodexResponseFence(
               rawResult.response,
-              new Response(payload, { status, statusText, headers: responseHeaders })
+              inheritEmptyTurnPolicy(
+                rawResult.response,
+                new Response(payload, { status, statusText, headers: responseHeaders })
+              )
             )
           )
         ),

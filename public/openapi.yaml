@@ -7067,31 +7067,22 @@ paths:
   /api/cloud/auth:
     post:
       tags: [Cloud]
-      summary: Authenticate with cloud worker
-      description: Authenticates with the OmniRoute cloud worker for remote access.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
+      summary: Retired managed Cloud Sync endpoint
+      deprecated: true
       responses:
-        "200":
-          description: Authentication result
+        "410":
+          description: Managed Cloud Sync has been retired
+
 
   /api/cloud/credentials/update:
     put:
       tags: [Cloud]
-      summary: Update cloud worker credentials
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
+      summary: Retired managed Cloud Sync endpoint
+      deprecated: true
       responses:
-        "200":
-          description: Credentials updated
+        "410":
+          description: Managed Cloud Sync has been retired
+
 
   /api/cloud/model/resolve:
     post:
@@ -7353,18 +7344,26 @@ paths:
   /api/sync/cloud:
     post:
       tags: [System]
-      summary: Sync with cloud
+      summary: Retired managed Cloud Sync
+      deprecated: true
       responses:
-        "200":
-          description: Sync result
+        "401":
+          description: Unauthorized
+        "410":
+          description: Managed Cloud Sync has been retired
+
 
   /api/sync/initialize:
     post:
       tags: [System]
-      summary: Initialize cloud sync
+      summary: Retired managed Cloud Sync initialization
+      deprecated: true
       responses:
-        "200":
-          description: Sync initialized
+        "401":
+          description: Unauthorized
+        "410":
+          description: Managed Cloud Sync has been retired
+
 
   # ─── Background Jobs (local-only administration) ───────────────
 
@@ -11336,12 +11335,12 @@ paths:
           description: OK
   /api/docs:
     get:
-      tags:
-        - Docs
-      summary: "GET docs"
+      tags: [Docs]
+      summary: Open the bundled API explorer
       responses:
-        "200":
-          description: OK
+        "307":
+          description: Redirect to the local API explorer
+
   /api/docs/codex-cli:
     get:
       tags:
@@ -12912,120 +12911,131 @@ paths:
           description: OK
   /api/radar/catalog:
     get:
-      tags:
-        - Radar
-      summary: "GET radar › catalog"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/intel:
     get:
-      tags:
-        - Radar
-      summary: "GET radar › intel"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/intel/sync:
     post:
-      tags:
-        - Radar
-      summary: "POST radar › intel › sync"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/local-model-state:
     delete:
-      tags:
-        - Radar
-      summary: "DELETE radar › local model state"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
     get:
-      tags:
-        - Radar
-      summary: "GET radar › local model state"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
     patch:
-      tags:
-        - Radar
-      summary: "PATCH radar › local model state"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
     put:
-      tags:
-        - Radar
-      summary: "PUT radar › local model state"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/offers:
     get:
-      tags:
-        - Radar
-      summary: "GET radar › offers"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/offers/sync:
     post:
-      tags:
-        - Radar
-      summary: "POST radar › offers › sync"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/referrals:
     get:
-      tags:
-        - Radar
-      summary: "GET radar › referrals"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/settings:
     get:
-      tags:
-        - Radar
-      summary: "GET radar › settings"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
     post:
-      tags:
-        - Radar
-      summary: "POST radar › settings"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/status:
     get:
-      tags:
-        - Radar
-      summary: "GET radar › status"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/sync:
     post:
-      tags:
-        - Radar
-      summary: "POST radar › sync"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/radar/sync-all:
     post:
-      tags:
-        - Radar
-      summary: "POST radar › sync all"
+      tags: [Radar]
+      summary: Retired hosted Radar endpoint
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "404":
+          description: The hosted Radar endpoint is retired
+
   /api/relay/tokens:
     get:
       tags:
@@ -14330,71 +14340,40 @@ paths:
           description: OK
   /api/system/version:
     get:
-      tags:
-        - System
-      summary: "GET system › version"
-      description: >-
-        Running version, latest published version, auto-update status and npm release channel.
-        `releaseChannel` and `channels` are additive (rail 3.8.54); `channel` keeps meaning the
-        deployment mode used by the dashboard updater.
+      tags: [System]
+      summary: Read the installed and running versions
+      description: Returns local version metadata with release checks disabled.
       x-loopback-only: true
       responses:
         "200":
-          description: OK
+          description: Local version metadata
           content:
             application/json:
               schema:
                 type: object
-                required: [current, latest, updateAvailable, channel, releaseChannel, channels]
+                required: [current, latest, updateAvailable, updateCheckDisabled]
                 properties:
-                  current: { type: string, description: Running OmniRoute version. }
-                  latest:
-                    type: string
-                    description: Latest published version, or "unavailable" when every lookup failed.
-                  updateAvailable: { type: boolean }
-                  updateCheckDisabled:
-                    type: boolean
-                    description: >-
-                      True when OMNIROUTE_NO_UPDATE_NOTIFIER is set. No npm, GitHub or news lookup
-                      runs, `latest` is "unavailable" and `updateAvailable` is false.
-                  channel:
-                    type: string
-                    enum: [npm, source, docker-compose]
-                    description: Deployment mode the auto-updater uses (not the npm release channel).
-                  autoUpdateSupported: { type: boolean }
-                  autoUpdateError: { type: [string, "null"] }
-                  news: { description: Active release-news payload, or null. }
-                  releaseChannel:
-                    type: string
-                    enum: [latest, next, nightly, lts]
-                    description: >-
-                      npm channel of the running build — `nightly` for `-nightly.*`, `next` for other
-                      pre-releases, `lts` for a stable of an older major than `channels.latest`,
-                      otherwise `latest` (same rules as scripts/release/dist-tag.mjs).
-                  channels:
-                    type: object
-                    description: >-
-                      Published head of each npm dist-tag (`npm view omniroute dist-tags`, cached
-                      10 minutes). `latest` is always present; the others only when the dist-tag
-                      exists.
-                    required: [latest]
-                    properties:
-                      latest: { type: string }
-                      next: { type: string }
-                      nightly: { type: string }
-                      lts: { type: string }
+                  current: { type: string }
+                  installedVersion: { type: [string, "null"] }
+                  restartRequired: { type: boolean }
+                  latest: { type: string, enum: [unavailable] }
+                  updateAvailable: { type: boolean, enum: [false] }
+                  updateCheckDisabled: { type: boolean, enum: [true] }
         "304":
-          description: Not modified (If-None-Match matched the ETag).
+          description: Not modified
         "401":
           description: Unauthorized
     post:
-      tags:
-        - System
-      summary: "POST system › version"
+      tags: [System]
+      summary: Retired in-app upgrade
       x-loopback-only: true
+      deprecated: true
       responses:
-        "200":
-          description: OK
+        "401":
+          description: Unauthorized
+        "410":
+          description: Install an operator-supplied local release artifact
+
   /api/tools/agent-bridge/agents/{id}:
     get:
       tags:
